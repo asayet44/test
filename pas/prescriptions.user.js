@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prescriptions types (bêta)
 // @namespace    saisie-rapide-prescriptions
-// @version      0.1
+// @version      0.2
 // @description  Bulle 💊 : un appui prescrit un médicament type dans Pharmacie (onglet CAT) avec sa posologie
 // @match        https://somenor.net/*
 // @grant        none
@@ -35,7 +35,7 @@
       recherche: 'doliprane',
       ligne: /^DOLIPRANE 2,4 ?%/i,
       poso: ['1', '1', '1', '', ''],
-      duree: '',
+      duree: '7',
       unite: /dose.?poids/i,
     },
   ];
@@ -136,6 +136,13 @@
         if (o) { setValue(s, o.value); break; }
       }
     }
+    // Médicament enregistré depuis PAS : on remet chaque liste (voie, forme, Jour/Semaine…) comme enregistrée
+    if (med.listes) {
+      [...bloc.querySelectorAll('select')].forEach((s, i) => {
+        const o = [...s.options].find((x) => propre(x.text) === med.listes[i]);
+        if (o && s.value !== o.value) setValue(s, o.value);
+      });
+    }
     return cases.length === 5 && (med.duree === '' || !!duree);
   }
 
@@ -214,6 +221,9 @@
     #sr-presc .fait { background: #2e9e5b; color: #fff; }
     #sr-presc .retire { background: #d64545; color: #fff; }
     #sr-presc .outil { background: transparent; color: #778; font-size: 12px; }
+    #sr-presc .perso { display: flex; gap: 4px; }
+    #sr-presc .perso button:first-child { flex: 1; background: #e6f3ee; }
+    #sr-presc .suppr { background: transparent; color: #b55; padding: 9px 10px; }
     #sr-presc .panneau { pointer-events: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
       width: min(80vw, 320px); max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; padding: 10px;
       border-radius: 14px; background: rgba(255,255,255,.97); box-shadow: 0 6px 20px rgba(0,0,0,.18);
@@ -231,19 +241,87 @@
     return b;
   }
 
+  /* ===== Médicaments enregistrés depuis PAS (propres à cet appareil) =====
+     On prescrit une fois à la main, puis « ➕ Enregistrer » : le script retient la ligne cliquée
+     dans les résultats, la posologie, la durée et les listes du dernier médicament ajouté. */
+  const CLE = 'sr-presc-perso';
+  const lirePerso = () => { try { return JSON.parse(localStorage.getItem(CLE)) || []; } catch { return []; } };
+  const ecrirePerso = (l) => { try { localStorage.setItem(CLE, JSON.stringify(l)); return true; } catch { return false; } };
+
+  // Mémorise la dernière ligne de résultat cliquée à la main, avec le texte recherché
+  let derniereLigne = null;
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || e.target.closest?.('#sr-presc')) return;
+    const recherche = propre(zoneRecherche()?.champ.value);
+    const tr = e.target.closest?.('tr');
+    const texte = propre(tr?.cells?.[0]?.textContent);
+    // une ligne de résultat Vidal commence par le nom en majuscules et contient un dosage
+    if (recherche && /^[A-Z0-9][A-Z0-9 '’,.%()/-]{2,}/.test(texte) && /\d/.test(texte)) derniereLigne = { recherche, ligne: texte };
+  }, true);
+
+  function enregistrer() {
+    const bloc = blocsPoso().pop();
+    if (!derniereLigne || !bloc) {
+      return alert('Prescris d\'abord le médicament à la main (recherche, clic sur la ligne, posologie, durée), puis touche « Enregistrer ».');
+    }
+    let zone = feuilles('Matin', bloc)[0];
+    while (zone && zone.querySelectorAll('input').length < 5) zone = zone.parentElement;
+    const poso = [...zone.querySelectorAll('input[type=text], input:not([type]), input[type=number]')].slice(0, 5).map((c) => c.value.trim());
+    let d = feuilles('Durée', bloc)[0];
+    while (d && !d.querySelector?.('input')) d = d.parentElement;
+    const duree = d?.querySelector('input')?.value.trim() || '';
+    const listes = [...bloc.querySelectorAll('select')].map((s) => propre(s.selectedOptions[0]?.text));
+    const nom = prompt(`Nom du bouton pour :\n${derniereLigne.ligne}\nPoso ${poso.map((v) => v || '0').join('-')}${duree ? ', ' + duree + ' j' : ''}`, derniereLigne.ligne);
+    if (!nom) return;
+    const liste = lirePerso().filter((m) => m.nom !== nom);
+    liste.push({ nom, ...derniereLigne, poso, duree, listes });
+    if (!ecrirePerso(liste)) alert('Enregistrement impossible sur ce navigateur (stockage bloqué).');
+  }
+
+  function copierPourClaude() {
+    const texte = JSON.stringify(lirePerso(), null, 1);
+    const manuel = () => prompt('Copie et colle à Claude :', texte);
+    if (!navigator.clipboard) return manuel();
+    navigator.clipboard.writeText(texte).then(() => alert('Copié : colle-le à Claude pour l\'avoir sur tous tes appareils.')).catch(manuel);
+  }
+
+  // Intitulé : la durée est ajoutée (utile pour les antibiotiques), ex. « Amoxicilline 1 g · 6 j »
+  const intitule = (m) => m.nom + (m.duree && !/\d+\s*j\b/i.test(m.nom) ? ` · ${m.duree} j` : '');
+
   function creerBulle() {
     document.head.appendChild(css);
     const racine = document.createElement('div');
     racine.id = 'sr-presc';
     const panneau = document.createElement('div');
     panneau.className = 'panneau cache';
-    panneau.append(
-      ...MEDICAMENTS.map((m) => { const b = bouton(m.nom, '', () => prescrire(m, b)); return b; }),
-      bouton('🔍 Rapport de mise au point', 'outil', rapport),
-    );
+
+    // Reconstruit à chaque ouverture : un médicament tout juste enregistré apparaît aussitôt
+    function remplir() {
+      const perso = lirePerso().map((m) => {
+        const ligne = document.createElement('div');
+        ligne.className = 'perso';
+        const b = bouton(intitule(m), '', () => prescrire(m, b));
+        const x = bouton('✕', 'suppr', () => {
+          if (!confirm(`Supprimer « ${m.nom} » ?`)) return;
+          ecrirePerso(lirePerso().filter((p) => p.nom !== m.nom));
+          remplir();
+        });
+        x.setAttribute('aria-label', 'Supprimer ' + m.nom);
+        ligne.append(b, x);
+        return ligne;
+      });
+      panneau.replaceChildren(
+        ...MEDICAMENTS.map((m) => { const b = bouton(intitule(m), '', () => prescrire(m, b)); return b; }),
+        ...perso,
+        bouton('➕ Enregistrer le dernier médicament prescrit', 'outil', () => { enregistrer(); remplir(); }),
+        ...(perso.length ? [bouton('📋 Copier mes médicaments pour Claude', 'outil', copierPourClaude)] : []),
+        bouton('🔍 Rapport de mise au point', 'outil', rapport),
+      );
+    }
+
     const fermer = () => { panneau.classList.add('cache'); principal.classList.remove('ouvert'); };
     const principal = bouton('💊', 'principal', () => {
-      if (!panneau.classList.toggle('cache')) principal.classList.add('ouvert');
+      if (!panneau.classList.toggle('cache')) { remplir(); principal.classList.add('ouvert'); }
       else principal.classList.remove('ouvert');
     });
     principal.setAttribute('aria-label', 'Prescriptions types');
