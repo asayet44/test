@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      0.9
+// @version      1.0
 // @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -14,28 +14,13 @@
 (function () {
   'use strict';
 
-  // ---------- côté Somelog : on note le patient affiché, pour choisir le bon bénéficiaire de la carte ----------
+  // ---------- côté Somelog : uniquement le pont vers le script « Valider » ----------
   if (location.hostname === 'somenor.net') {
-    // innerText sépare les blocs (nom / âge) ; textContent les colle (« SeryalF 26a »), d'où le \s* de la regex.
-    const texte = (el) => (el.innerText || el.textContent || '').normalize('NFC').replace(/[↑↓]/g, ' ').replace(/\s+/g, ' ').trim();
-    // En-tête : « SABOUH Seryal » puis « F 26a 9m (01/01/2000) » ; on garde le plus petit bloc qui contient les deux.
-    const RE_ENTETE = /^(.*?[A-Za-zÀ-ÿ].*?)\s*[FM]\s+\d+\s*[amj]\b.*?\((\d\d\/\d\d\/\d{4})\)/;
-    let dernier = '', ecrit = 0;
+    // Pont vers le script PAS « Valider » : la dernière FSE (cotation, tiers payant, règlement), dans le stockage de somenor.net
     setInterval(() => {
-      const m = [...document.body.querySelectorAll('*')].filter((el) => /\(\d\d\/\d\d\/\d{4}\)/.test(el.textContent) && el.textContent.length < 200)
-        .map(texte).filter((t) => t.length < 120)
-        .map((t) => t.match(RE_ENTETE)).filter(Boolean).sort((a, b) => a[0].length - b[0].length)[0];
-      // Pont vers le script PAS « Valider » : dernière FSE (+ patient affiché s'il est lu), dans le stockage de somenor.net.
-      // Écrit même sans patient lu : Valider sait alors que ce script tourne bien et relit l'en-tête lui-même.
       try {
-        localStorage.setItem('sr-derniere-fse', JSON.stringify({ fse: GM_getValue('fse-pour-pas', null), patient: m ? { nom: m[1], ddn: m[2] } : null, vu: Date.now(), version: typeof GM_info !== 'undefined' ? GM_info.script.version : '?' }));
+        localStorage.setItem('sr-derniere-fse', JSON.stringify({ fse: GM_getValue('fse-pour-pas', null), vu: Date.now(), version: typeof GM_info !== 'undefined' ? GM_info.script.version : '?' }));
       } catch (e) { /* stockage bloqué */ }
-      if (!m) return;
-      const cle = m[1] + m[2];
-      if (cle === dernier && Date.now() - ecrit < 60000) return; // réécrit chaque minute pour rester « récent »
-      dernier = cle;
-      ecrit = Date.now();
-      GM_setValue('somelog-patient', { nom: m[1], ddn: m[2], t: ecrit });
     }, 3000);
     return;
   }
@@ -69,26 +54,6 @@
       ![...el.children].some((c) => ok(norm(c.textContent))));
   }
   const present = (texte) => chercher(texte).length > 0;
-  // ---------- patient Somelog → choix du bénéficiaire de la carte ----------
-  const SOMELOG_RECENT_MS = 10 * 60 * 1000;
-  const majuscules = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9/]+/g, ' ').trim();
-  function patientSomelog() {
-    const p = GM_getValue('somelog-patient', null);
-    return p && Date.now() - p.t < SOMELOG_RECENT_MS ? p : null;
-  }
-  // Tous les mots du nom ET du prénom doivent y être (ordre libre, accents ignorés).
-  const contientNom = (txt, p) => { const t = ` ${majuscules(txt)} `; return majuscules(p.nom).split(' ').every((m) => t.includes(` ${m} `)); };
-  // Éléments de Stellair au nom du patient Somelog ; écartés si une date de naissance différente est affichée sur la même ligne.
-  // exigerDate : la date de naissance de Somelog doit en plus être affichée sur la ligne (démarrage automatique : moins de faux positifs).
-  function memePatient(p, exigerDate = false) {
-    return [...document.body.querySelectorAll('*')].filter((el) => !el.closest('#sfc-panneau') && contientNom(el.textContent, p) &&
-      visible(el) && ![...el.children].some((c) => contientNom(c.textContent, p))).filter((el) => {
-      let ligne = el;
-      while (ligne.parentElement && norm(ligne.parentElement.textContent).length < 150) ligne = ligne.parentElement;
-      const dates = norm(ligne.textContent).match(/\d\d\/\d\d\/\d{4}/g);
-      return dates ? dates.includes(p.ddn) : !exigerDate;
-    });
-  }
   // Journal du déroulé affiché dans le panneau : ce qui a été lu, cliqué, vérifié.
   let lignesJournal = [];
   function journal(ligne) { lignesJournal.push(ligne); dessiner(); }
@@ -109,7 +74,7 @@
   }
 
   // ---------- miroir : les boutons de la page recopiés dans le panneau (utile dans la fenêtre détachée) ----------
-  // S'affiche tout seul quand le déroulé bloque (patient Somelog illisible, plusieurs bénéficiaires, erreur…), ou au bouton « Page ».
+  // S'affiche tout seul quand le déroulé bloque (plusieurs bénéficiaires, erreur…), ou au bouton « Page ».
   let miroir = false, listeMiroir = [], sigMiroir = '', dernierMiroir = 0, activite = Date.now();
   const nbDates = (el) => (norm(el.textContent).match(/\d\d\/\d\d\/\d{4}/g) || []).length;
   function candidatsPage() {
@@ -244,7 +209,7 @@
   function surveillerRecap() {
     if (totalActes() > 0) texteCotation = document.body.innerText.slice(0, 8000);
     const m = montantPatient(document.body.innerText);
-    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), somelog: patientSomelog(), t: Date.now(), texteCotation, texteRecap: document.body.innerText.slice(0, 8000) }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
+    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), t: Date.now(), texteCotation, texteRecap: document.body.innerText.slice(0, 8000) }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
     surRecap = m !== null;
   }
 
@@ -271,18 +236,6 @@
       action: async () => cliquer(cliquable(chercher('Lire la carte Vitale')[0])),
     },
     {
-      nom: 'bénéficiaire',
-      // Plusieurs bénéficiaires sur la carte : Stellair attend un choix entre la lecture et la feuille de soins.
-      detecte: () => flux.faits.includes('carte') && !flux.faits.includes('fse') && !present('Feuille de soins électronique') &&
-        !!flux.somelog && memePatient(flux.somelog).length > 0,
-      action: async () => {
-        const trouves = memePatient(flux.somelog);
-        if (trouves.length > 1) return journal('⚠ Plusieurs bénéficiaires correspondent : choisis à la main');
-        cliquer(cliquable(trouves[0]));
-        journal(`👆 Bénéficiaire cliqué : ${norm(trouves[0].textContent)}`);
-      },
-    },
-    {
       nom: 'fse',
       detecte: () => present('Feuille de soins électronique') && present('Créer'),
       action: async () => cliquer(cliquable(chercher('Créer')[0])),
@@ -291,9 +244,6 @@
       nom: 'prise en charge',
       detecte: () => present('Nature de prise en charge'),
       action: async () => {
-        if (flux.somelog) {
-          journal(memePatient(flux.somelog).length ? '✔ Patient Stellair = Somelog' : '⚠ Patient Stellair différent de Somelog : vérifie !');
-        }
         afficher('Attente des droits (ALD)…');
         // La case s'appelle « ALD » (droits en ligne) ou « ALD sur attestation » ; avec la bulle ALD du patient
         // il y a donc 2 éléments, la case étant la plus basse. Sans ALD : la case seule.
@@ -473,10 +423,8 @@
     noter({}, true);
     texteCotation = ''; // pas de reprise de la cotation du patient précédent
     fixerCb(0); // le montant de la FSE précédente n'a plus lieu d'être
-    flux.somelog = patientSomelog();
     if (ici) sauterPages();
     lignesJournal = [];
-    journal(flux.somelog ? `📋 Somelog : ${flux.somelog.nom} (${flux.somelog.ddn})` : '📋 Somelog : aucun patient ouvert');
     sauver();
     afficher('FSE : en cours…');
   }
@@ -500,9 +448,7 @@
     dessiner();
   }
   function pageCarteLue() {
-    if (present('Feuille de soins électronique') && present('Créer')) return true;
-    const p = patientSomelog();
-    return !!p && !present('Feuille de soins électronique') && memePatient(p, true).length > 0; // choix du bénéficiaire
+    return present('Feuille de soins électronique') && present('Créer');
   }
   let armee = false, departAuto = 0, horsPageDepuis = 0; // armée = false au chargement : recharger la page ne relance rien
   function surveillerAuto() {
