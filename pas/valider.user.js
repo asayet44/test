@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.7
+// @version      0.8
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -134,16 +134,30 @@
   const nombre = (t) => parseFloat(String(t || '').replace(/[^\d,.]/g, '').replace(',', '.'));
   const egal = (a, b) => Math.abs(a - b) < 0.011;
 
+  // Patient en haut de Somelog : « SABOUH Seryal » + « F 26a 9m (01/01/2000) » (même lecture que le script Stellair)
+  function patientAffiche() {
+    const texte = (el) => (el.innerText || el.textContent || '').normalize('NFC').replace(/[↑↓]/g, ' ').replace(/\s+/g, ' ').trim();
+    const m = [...document.body.querySelectorAll('*')].filter((el) => /\(\d\d\/\d\d\/\d{4}\)/.test(el.textContent) && el.textContent.length < 200 && !el.closest('[id^="sr-"]'))
+      .map(texte).filter((t) => t.length < 120)
+      .map((t) => t.match(/^(.*?[A-Za-zÀ-ÿ].*?)\s*[FM]\s+\d+\s*[amj]\b.*?\((\d\d\/\d\d\/\d{4})\)/)).filter(Boolean)
+      .sort((a, b) => a[0].length - b[0].length)[0];
+    return m ? { nom: m[1], ddn: m[2] } : null;
+  }
+
   // { fse } si la FSE est récente et faite pour le patient affiché dans PAS ; sinon { raison }
   function fseStellair() {
     let pont;
     try { pont = JSON.parse(localStorage.getItem('sr-derniere-fse')); } catch { pont = null; }
-    if (!pont || Date.now() - pont.vu > 15000) return { raison: 'script « Stellair FSE sans CB » absent ou trop ancien (version 0.5 nécessaire)' };
+    if (!pont) return { raison: 'le script « Stellair FSE sans CB » ne tourne pas dans cet onglet Somelog : recharge l\'onglet (⌘R) et vérifie qu\'il est activé dans Violentmonkey' };
+    const age = Math.round((Date.now() - pont.vu) / 1000);
+    if (age > 15) return { raison: `le script « Stellair FSE sans CB » ne répond plus depuis ${age} s dans cet onglet (version ${pont.version || 'ancienne'}) : recharge l'onglet Somelog (⌘R)` };
     const f = pont.fse;
     // Une FSE faite avant la mise à jour 0.5 du script Stellair (onglet Stellair pas rechargé) n'est pas transmise
     if (!f || !f.t || f.total === undefined) return { raison: 'aucune FSE Stellair transmise depuis la mise à jour (recharge l\'onglet Stellair, puis repasse la carte Vitale)' };
     if (Date.now() - f.t > FSE_RECENTE_MS) return { raison: 'la dernière FSE Stellair a plus de 30 minutes' };
-    if (!f.somelog || f.somelog.nom !== pont.patient.nom || f.somelog.ddn !== pont.patient.ddn) {
+    const ici = pont.patient || patientAffiche();
+    if (!ici) return { raison: 'patient affiché dans Somelog illisible (nom et date de naissance en haut de page)' };
+    if (!f.somelog || f.somelog.nom !== ici.nom || f.somelog.ddn !== ici.ddn) {
       return { raison: `la dernière FSE Stellair n'est pas celle de ce patient (${f.somelog ? f.somelog.nom : 'patient inconnu'})` };
     }
     const fse = { mode: f.mode, ald: !!f.ald, total: nombre(f.total), tiers: nombre(f.amo) + (nombre(f.amc) || 0), patient: nombre(f.patient),

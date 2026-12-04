@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      0.8
+// @version      0.9
 // @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -25,11 +25,12 @@
       const m = [...document.body.querySelectorAll('*')].filter((el) => /\(\d\d\/\d\d\/\d{4}\)/.test(el.textContent) && el.textContent.length < 200)
         .map(texte).filter((t) => t.length < 120)
         .map((t) => t.match(RE_ENTETE)).filter(Boolean).sort((a, b) => a[0].length - b[0].length)[0];
-      if (!m) return;
-      // Pont vers le script PAS « Valider » : dernière FSE + patient affiché, dans le stockage de somenor.net
+      // Pont vers le script PAS « Valider » : dernière FSE (+ patient affiché s'il est lu), dans le stockage de somenor.net.
+      // Écrit même sans patient lu : Valider sait alors que ce script tourne bien et relit l'en-tête lui-même.
       try {
-        localStorage.setItem('sr-derniere-fse', JSON.stringify({ fse: GM_getValue('fse-pour-pas', null), patient: { nom: m[1], ddn: m[2] }, vu: Date.now() }));
+        localStorage.setItem('sr-derniere-fse', JSON.stringify({ fse: GM_getValue('fse-pour-pas', null), patient: m ? { nom: m[1], ddn: m[2] } : null, vu: Date.now(), version: typeof GM_info !== 'undefined' ? GM_info.script.version : '?' }));
       } catch (e) { /* stockage bloqué */ }
+      if (!m) return;
       const cle = m[1] + m[2];
       if (cle === dernier && Date.now() - ecrit < 60000) return; // réécrit chaque minute pour rester « récent »
       dernier = cle;
