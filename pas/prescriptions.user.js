@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prescriptions types (bêta)
 // @namespace    saisie-rapide-prescriptions
-// @version      0.4
+// @version      0.5
 // @description  Bulle 💊 : un appui prescrit un médicament type dans Pharmacie (onglet CAT) avec sa posologie
 // @match        https://somenor.net/*
 // @grant        none
@@ -106,8 +106,9 @@
   // Lignes de résultat correspondant au médicament (on écarte les « non disponible »)
   function lignesResultat(motif) {
     const ok = (t) => (motif instanceof RegExp ? motif.test(t) : t === motif) && !/non disponible/i.test(t);
-    const cellules = [...document.querySelectorAll('td, li, [onclick]')].filter(
-      (e) => !e.closest('#sr-presc') && ok(propre(e.textContent))
+    const poso = blocsPoso();
+    const cellules = [...document.querySelectorAll('td, li, span, div, a, [onclick]')].filter(
+      (e) => !e.closest('#sr-presc') && !poso.some((b) => b.contains(e)) && ok(propre(e.textContent))
     );
     // garde l'élément le plus précis (pas ses parents qui contiennent le même texte)
     return cellules.filter((c) => !cellules.some((d) => d !== c && c.contains(d)));
@@ -181,13 +182,15 @@
     const zone = zoneRecherche();
     if (!zone) return fin(false, 'barre de recherche Pharmacie introuvable');
     const avant = blocsPoso().length;
+    // Tout ce qui porte déjà ce nom avant la recherche (médicament déjà prescrit…) n'est jamais une ligne de résultat
+    const dejaLa = new Set(lignesResultat(med.ligne));
 
     setValue(zone.champ, med.recherche);
     if (zone.bouton) zone.bouton.click();
     else zone.champ.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', keyCode: 13, which: 13, bubbles: true }));
 
     // Attend la liste puis exige UNE seule ligne : jamais de clic au hasard sur un autre médicament
-    const lignes = await attendre(() => { const l = lignesResultat(med.ligne); return l.length ? l : null; });
+    const lignes = await attendre(() => { const l = lignesResultat(med.ligne).filter((e) => !dejaLa.has(e)); return l.length ? l : null; });
     if (!lignes) return fin(false, 'médicament introuvable dans les résultats');
     if (lignes.length > 1) return fin(false, `${lignes.length} lignes correspondent, aucune cliquée`);
     (lignes[0].closest('[onclick]') || lignes[0]).click();
@@ -219,6 +222,7 @@
       `Bloc recherche : ${anonymiser(z?.champ.parentElement?.parentElement?.parentElement, 1500)}`,
       `Première ligne de résultat : ${premiere ? anonymiser(premiere.closest('tr') || premiere, 800) : 'aucune (lance une recherche avant)'}`,
       `Blocs posologie trouvés : ${blocsPoso().length}`,
+      `Recherche retenue : ${derniereRecherche || 'aucune'} | Ligne retenue : ${derniereLigne?.ligne || 'aucune'} | Dernier clic : ${dernierClic}`,
       `Dernier bloc posologie : ${anonymiser(blocsPoso().pop(), 3000)}`,
     ].join('\n\n');
     const manuel = () => prompt('Copie ce rapport et colle-le à Claude :', texte);
@@ -269,21 +273,47 @@
   const lirePerso = () => { try { return JSON.parse(localStorage.getItem(CLE)) || []; } catch { return []; } };
   const ecrirePerso = (l) => { try { localStorage.setItem(CLE, JSON.stringify(l)); return true; } catch { return false; } };
 
-  // Mémorise la dernière ligne de résultat cliquée à la main, avec le texte recherché
+  // Mémorise ce qui est tapé dans la recherche Pharmacie (PAS vide la case ensuite,
+  // donc on le retient pendant la frappe et non au moment du clic sur la ligne)
+  let derniereRecherche = '';
   let derniereLigne = null;
+  let dernierClic = 'aucun';
+  const estCaseRecherche = (el) => {
+    if (!(el instanceof HTMLInputElement) || el.type === 'number' || el.type === 'button') return false;
+    for (let b = el.parentElement, i = 0; b && i < 6; b = b.parentElement, i++) {
+      if ([...b.querySelectorAll('select')].some((s) => [...s.options].some((o) => /Spécialité/i.test(o.text)))) return true;
+    }
+    return false;
+  };
+  for (const type of ['input', 'keyup', 'change']) {
+    document.addEventListener(type, (e) => {
+      if (e.isTrusted && estCaseRecherche(e.target) && propre(e.target.value)) derniereRecherche = propre(e.target.value);
+    }, true);
+  }
+
+  // Une ligne de résultat Vidal : nom en majuscules suivi d'un dosage
+  const ressembleLigne = (t) => /^[A-ZÀ-Ý0-9][A-ZÀ-Ý0-9 '’,.%()/-]{2,}/.test(t) && /\d/.test(t) && t.length < 160;
+
+  // Mémorise la dernière ligne de résultat cliquée à la main (la cellule la plus précise qui la contient)
   document.addEventListener('click', (e) => {
-    if (!e.isTrusted || e.target.closest?.('#sr-presc')) return;
-    const recherche = propre(zoneRecherche()?.champ.value);
-    const tr = e.target.closest?.('tr');
-    const texte = propre(tr?.cells?.[0]?.textContent);
-    // une ligne de résultat Vidal commence par le nom en majuscules et contient un dosage
-    if (recherche && /^[A-Z0-9][A-Z0-9 '’,.%()/-]{2,}/.test(texte) && /\d/.test(texte)) derniereLigne = { recherche, ligne: texte };
+    if (!e.isTrusted || e.target.closest?.('#sr-presc') || !derniereRecherche) return;
+    for (let el = e.target, i = 0; el && el !== document.body && i < 6; el = el.parentElement, i++) {
+      const texte = propre(el.matches('tr') ? el.cells[0]?.textContent : el.textContent);
+      if (ressembleLigne(texte)) {
+        derniereLigne = { recherche: derniereRecherche, ligne: texte };
+        dernierClic = texte;
+        return;
+      }
+    }
+    dernierClic = `${e.target.tagName} « ${propre(e.target.textContent).slice(0, 60)} » (non retenu)`;
   }, true);
 
   function enregistrer() {
     const bloc = blocsPoso().pop();
     if (!derniereLigne || !bloc) {
-      return alert('Prescris d\'abord le médicament à la main (recherche, clic sur la ligne, posologie, durée), puis touche « Enregistrer ».');
+      return alert('Prescris d\'abord le médicament à la main (recherche, clic sur la ligne, posologie, durée), puis touche « Enregistrer ».\n\n'
+        + `Recherche retenue : ${derniereRecherche || 'aucune'}\nLigne retenue : ${derniereLigne?.ligne || 'aucune'}\n`
+        + `Dernier clic : ${dernierClic}\nBloc posologie : ${bloc ? 'trouvé' : 'introuvable'}`);
     }
     let zone = feuilles('Matin', bloc)[0];
     while (zone && zone.querySelectorAll('input').length < 5) zone = zone.parentElement;
