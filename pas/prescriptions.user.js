@@ -1,0 +1,272 @@
+// ==UserScript==
+// @name         Prescriptions types (bêta)
+// @namespace    saisie-rapide-prescriptions
+// @version      0.1
+// @description  Bulle 💊 : un appui prescrit un médicament type dans Pharmacie (onglet CAT) avec sa posologie
+// @match        https://somenor.net/*
+// @grant        none
+// @updateURL    https://raw.githubusercontent.com/asayet44/test/main/pas/prescriptions.user.js
+// @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/pas/prescriptions.user.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  /* =====================================================================
+     MÉDICAMENTS TYPES
+     - nom       : texte du bouton
+     - recherche : ce qui est tapé dans la recherche Pharmacie
+     - ligne     : texte EXACT de la ligne de résultat à cliquer (ou motif /.../)
+                   le script ne clique que s'il trouve UNE seule ligne correspondante
+     - poso      : [matin, midi, soir, coucher, nuit] ('' = case laissée vide)
+     - duree     : nombre de jours ('' = laissé vide)
+     - unite     : (facultatif) motif de l'unité à choisir dans la liste, ex. dose-poids
+     ===================================================================== */
+  const MEDICAMENTS = [
+    {
+      nom: 'Paracétamol 1 g',
+      recherche: 'paracetamol',
+      ligne: 'PARACETAMOL EVOLUGEN PHARMA 1000 mg cp',
+      poso: ['1', '1', '1', '', ''],
+      duree: '7',
+    },
+    {
+      nom: 'Doliprane 2,4 % (dose-poids)',
+      recherche: 'doliprane',
+      ligne: /^DOLIPRANE 2,4 ?%/i,
+      poso: ['1', '1', '1', '', ''],
+      duree: '',
+      unite: /dose.?poids/i,
+    },
+  ];
+
+  /* ===== Outils ===== */
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const propre = (t) => (t || '').replace(/\s+/g, ' ').trim();
+
+  // Attend qu'une condition renvoie quelque chose (PAS charge ses listes avec un délai)
+  async function attendre(trouver, maxMs = 8000) {
+    for (let t = 0; t < maxMs; t += 200) {
+      const r = trouver();
+      if (r) return r;
+      await pause(200);
+    }
+    return null;
+  }
+
+  // Écrit une valeur de façon à ce que PAS la "voie"
+  function setValue(el, v) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+      : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    for (const type of ['input', 'keyup', 'change', 'blur']) {
+      el.dispatchEvent(type === 'keyup' ? new KeyboardEvent('keyup', { bubbles: true }) : new Event(type, { bubbles: true }));
+    }
+  }
+
+  // Éléments de PAS dont le texte propre est exactement t, enfants exclus :
+  // « Durée » est trouvé même dans <div>Durée <input></div> (jamais nos propres boutons)
+  const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
+  const feuilles = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
+    (e) => texteDirect(e) === t && !e.closest('#sr-presc')
+  );
+
+  function surOngletCAT() {
+    const onglet = feuilles('CAT')[0];
+    if (onglet) onglet.click();
+    return pause(onglet ? 300 : 0);
+  }
+
+  /* ===== Repérage dans la section Pharmacie ===== */
+
+  // Barre de recherche Pharmacie : la case texte du bloc qui contient la liste « Par : Spécialité »
+  // (et non celle des diagnostics ou de la biologie). S'il y en a plusieurs, la dernière = ligne vide à remplir.
+  function zoneRecherche() {
+    const listes = [...document.querySelectorAll('select')].filter((s) => [...s.options].some((o) => /Spécialité/i.test(o.text)));
+    const liste = listes[listes.length - 1];
+    for (let bloc = liste?.parentElement; bloc; bloc = bloc.parentElement) {
+      const champ = [...bloc.querySelectorAll('input[type=text], input:not([type])')].pop();
+      if (!champ) continue;
+      const bouton = [...bloc.querySelectorAll('button, input[type=button], input[type=submit], a, div, span, td')]
+        .find((b) => (b.children.length === 0 || b.tagName === 'BUTTON') && propre(b.textContent || b.value) === 'Rechercher');
+      return { champ, bouton };
+    }
+    return null;
+  }
+
+  // Lignes de résultat correspondant au médicament (on écarte les « non disponible »)
+  function lignesResultat(motif) {
+    const ok = (t) => (motif instanceof RegExp ? motif.test(t) : t === motif) && !/non disponible/i.test(t);
+    const cellules = [...document.querySelectorAll('td, li, [onclick]')].filter(
+      (e) => !e.closest('#sr-presc') && ok(propre(e.textContent))
+    );
+    // garde l'élément le plus précis (pas ses parents qui contiennent le même texte)
+    return cellules.filter((c) => !cellules.some((d) => d !== c && c.contains(d)));
+  }
+
+  // Bloc de posologie : celui qui contient les colonnes Matin … Nuit ; le dernier = médicament ajouté en dernier
+  function blocsPoso() {
+    return feuilles('Matin').map((m) => {
+      for (let b = m.parentElement; b; b = b.parentElement) {
+        const cases = [...b.querySelectorAll('input[type=text], input:not([type]), input[type=number]')];
+        if (cases.length >= 6 && feuilles('Durée', b).length) return b;
+      }
+      return null;
+    }).filter(Boolean);
+  }
+
+  function remplirPoso(bloc, med) {
+    // Les 5 cases sous Matin, Midi, Soir, Coucher, Nuit
+    const tableau = feuilles('Matin', bloc)[0];
+    let zone = tableau;
+    while (zone && zone.querySelectorAll('input').length < 5) zone = zone.parentElement;
+    const cases = [...zone.querySelectorAll('input[type=text], input:not([type]), input[type=number]')].slice(0, 5);
+    med.poso.forEach((v, i) => { if (v !== '' && cases[i]) setValue(cases[i], v); });
+
+    // Durée : la case juste à côté du mot « Durée »
+    let d = feuilles('Durée', bloc)[0];
+    while (d && !d.querySelector?.('input')) d = d.parentElement;
+    const duree = d?.querySelector('input[type=number], input[type=text], input:not([type])');
+    if (med.duree !== '' && duree) setValue(duree, med.duree);
+
+    // Unité (ex. dose-poids) si demandée et proposée par la liste
+    if (med.unite) {
+      for (const s of bloc.querySelectorAll('select')) {
+        const o = [...s.options].find((x) => med.unite.test(x.text));
+        if (o) { setValue(s, o.value); break; }
+      }
+    }
+    return cases.length === 5 && (med.duree === '' || !!duree);
+  }
+
+  /* ===== Prescription complète ===== */
+  async function prescrire(med, b) {
+    b.classList.add('encours');
+    const fin = (ok, raison) => {
+      b.classList.remove('encours');
+      b.classList.add(ok ? 'fait' : 'retire');
+      setTimeout(() => b.classList.remove('fait', 'retire'), 1200);
+      if (!ok) console.warn('[Prescriptions β]', med.nom, ':', raison);
+    };
+
+    await surOngletCAT();
+    const zone = zoneRecherche();
+    if (!zone) return fin(false, 'barre de recherche Pharmacie introuvable');
+    const avant = blocsPoso().length;
+
+    setValue(zone.champ, med.recherche);
+    if (zone.bouton) zone.bouton.click();
+    else zone.champ.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+
+    // Attend la liste puis exige UNE seule ligne : jamais de clic au hasard sur un autre médicament
+    const lignes = await attendre(() => { const l = lignesResultat(med.ligne); return l.length ? l : null; });
+    if (!lignes) return fin(false, 'médicament introuvable dans les résultats');
+    if (lignes.length > 1) return fin(false, `${lignes.length} lignes correspondent, aucune cliquée`);
+    (lignes[0].closest('[onclick]') || lignes[0]).click();
+
+    const bloc = await attendre(() => { const bs = blocsPoso(); return bs.length > avant ? bs[bs.length - 1] : null; });
+    if (!bloc) return fin(false, 'bloc de posologie non apparu');
+    await pause(200);
+    fin(remplirPoso(bloc, med), 'cases de posologie ou durée introuvables');
+  }
+
+  /* ===== Rapport de structure (mise au point) =====
+     shortcut: outil temporaire, à retirer quand la prescription marche sur PAS */
+  function anonymiser(el, max) {
+    if (!el) return 'introuvable';
+    const copie = el.cloneNode(true);
+    copie.querySelectorAll('#sr-presc, script, style, svg').forEach((e) => e.remove());
+    const garder = /^(Pharmacie|Rechercher|Par|Spécialité|Matin|Midi|Soir|Coucher|Nuit|Durée|Jour|Poso|Tous les jours|orale|comprimé|URG|TLC|DCI|ALD|PARACETAMOL.*|DOLIPRANE.*|[\d,.]+%?|NR)$/i;
+    const w = document.createTreeWalker(copie, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (propre(n.textContent) && !garder.test(propre(n.textContent))) n.textContent = '…';
+    copie.querySelectorAll('[value]').forEach((e) => e.removeAttribute('value'));
+    return copie.outerHTML.replace(/\s+/g, ' ').slice(0, max);
+  }
+  async function rapport() {
+    await surOngletCAT();
+    const z = zoneRecherche();
+    const premiere = [...document.querySelectorAll('td, li, [onclick]')].find((e) => /^(PARACETAMOL|DOLIPRANE)/.test(propre(e.textContent)) && !e.closest('#sr-presc'));
+    const texte = [
+      `Recherche : ${z ? anonymiser(z.champ, 300) + ' | bouton : ' + anonymiser(z.bouton, 300) : 'introuvable'}`,
+      `Bloc recherche : ${anonymiser(z?.champ.parentElement?.parentElement?.parentElement, 1500)}`,
+      `Première ligne de résultat : ${premiere ? anonymiser(premiere.closest('tr') || premiere, 800) : 'aucune (lance une recherche avant)'}`,
+      `Blocs posologie trouvés : ${blocsPoso().length}`,
+      `Dernier bloc posologie : ${anonymiser(blocsPoso().pop(), 3000)}`,
+    ].join('\n\n');
+    const manuel = () => prompt('Copie ce rapport et colle-le à Claude :', texte);
+    if (!navigator.clipboard) return manuel();
+    navigator.clipboard.writeText(texte).then(() => alert('Rapport copié : colle-le dans la conversation avec Claude.')).catch(manuel);
+  }
+
+  /* ===== Interface : bulle 💊 en bas à droite, au-dessus de la bulle Examens ===== */
+  const css = document.createElement('style');
+  css.textContent = `
+    #sr-presc { position: fixed; right: 10px; bottom: 230px; z-index: 99999; pointer-events: none;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font: 14px/1.25 system-ui, sans-serif; }
+    #sr-presc button { pointer-events: auto; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+      border: none; border-radius: 999px; padding: 9px 13px; font: inherit; color: #1d2a3a; background: #eef1f6;
+      cursor: pointer; text-align: left; transition: transform .1s ease, background-color .15s ease; }
+    #sr-presc button:active { transform: scale(.94); }
+    #sr-presc .principal { width: 46px; height: 46px; padding: 0; font-size: 22px; text-align: center;
+      background: rgba(46, 150, 120, .5); box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+    #sr-presc .principal.ouvert { background: #2e9678; }
+    #sr-presc .encours { background: #cfe3ff; }
+    #sr-presc .fait { background: #2e9e5b; color: #fff; }
+    #sr-presc .retire { background: #d64545; color: #fff; }
+    #sr-presc .outil { background: transparent; color: #778; font-size: 12px; }
+    #sr-presc .panneau { pointer-events: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+      width: min(80vw, 320px); max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; padding: 10px;
+      border-radius: 14px; background: rgba(255,255,255,.97); box-shadow: 0 6px 20px rgba(0,0,0,.18);
+      transform-origin: bottom right; transition: opacity .14s ease, transform .14s ease, visibility 0s; }
+    #sr-presc .panneau.cache { opacity: 0; transform: translateY(6px) scale(.98); visibility: hidden;
+      transition: opacity .14s ease, transform .14s ease, visibility 0s .14s; }
+    #sr-presc .panneau.cache, #sr-presc .panneau.cache button { pointer-events: none; }
+  `;
+
+  function bouton(texte, classe, action) {
+    const b = document.createElement('button');
+    b.textContent = texte;
+    if (classe) b.className = classe;
+    b.addEventListener('click', action);
+    return b;
+  }
+
+  function creerBulle() {
+    document.head.appendChild(css);
+    const racine = document.createElement('div');
+    racine.id = 'sr-presc';
+    const panneau = document.createElement('div');
+    panneau.className = 'panneau cache';
+    panneau.append(
+      ...MEDICAMENTS.map((m) => { const b = bouton(m.nom, '', () => prescrire(m, b)); return b; }),
+      bouton('🔍 Rapport de mise au point', 'outil', rapport),
+    );
+    const fermer = () => { panneau.classList.add('cache'); principal.classList.remove('ouvert'); };
+    const principal = bouton('💊', 'principal', () => {
+      if (!panneau.classList.toggle('cache')) principal.classList.add('ouvert');
+      else principal.classList.remove('ouvert');
+    });
+    principal.setAttribute('aria-label', 'Prescriptions types');
+    // Un toucher ailleurs ferme le panneau ; les clics simulés par le script (isTrusted = false) sont ignorés
+    document.addEventListener('pointerdown', (e) => {
+      if (e.isTrusted && racine.isConnected && !racine.contains(e.target)) fermer();
+    }, true);
+    racine.append(panneau, principal);
+    document.body.appendChild(racine);
+  }
+
+  // Affichée seulement sur la page de consultation (là où il y a un Commentaire)
+  function verifier() {
+    const present = [...document.querySelectorAll('textarea')].some((t) => (t.placeholder || '').startsWith('Commentaire'));
+    const ui = document.getElementById('sr-presc');
+    if (present && !ui) creerBulle();
+    else if (!present && ui) ui.remove();
+  }
+  let prevu = false;
+  new MutationObserver(() => {
+    if (prevu) return;
+    prevu = true;
+    requestAnimationFrame(() => { prevu = false; verifier(); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  verifier();
+})();
