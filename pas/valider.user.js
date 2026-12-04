@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.1
+// @version      1.2
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -191,24 +191,40 @@
   // Actes lus dans le récapitulatif Stellair (G, SNP, QAJA005 [M]…) → options des menus de PAS.
   // SNP → « SNP (SAS) » ; un modificateur ([M]) est ajouté comme sa propre option s'il existe dans PAS.
   function cotationDesActes(actes) {
-    const options = Object.entries(listesCotation()).flatMap(([liste, menu]) =>
-      [...menu.options].slice(1).map((o) => ({ liste, texte: sansPrix(o.text) })));
-    const pour = (code) => {
+    const options = Object.entries(listesCotation()).flatMap(([liste, menu]) => [...menu.options].slice(1).map((o) => ({
+      liste, texte: sansPrix(o.text),
+      code: (sansPrix(o.text).match(/^[A-Z][A-Z0-9]*/) || [''])[0], // « DEQP003 : ECG… » → DEQP003, « SNP (SAS) » → SNP
+      prix: nombre((o.text.match(/\{([\d.,]+)\}\s*$/) || [])[1]),
+    })));
+    // Le code seul, ou parmi plusieurs lignes du même code (ex. DEQP003 en cabinet et en visite) celle au bon prix
+    const pour = (code, montant) => {
       const exact = options.filter((o) => o.texte === code);
-      const proches = options.filter((o) => o.texte.split(' ')[0] === code);
-      return exact.length === 1 ? exact[0] : !exact.length && proches.length === 1 ? proches[0] : null;
+      if (exact.length === 1) return exact[0];
+      const memes = exact.length ? exact : options.filter((o) => o.code === code);
+      if (memes.length <= 1) return memes[0] || null;
+      const auPrix = memes.filter((o) => egal(o.prix, montant));
+      if (auPrix.length) return auPrix[0];
+      return memes.every((o) => egal(o.prix, memes[0].prix)) ? memes[0] : { ambigu: memes };
     };
     const cotations = [];
     const manquants = [];
     for (const a of actes) {
-      const o = pour(a.code);
-      if (!o) return { raison: `acte Stellair ${a.code} introuvable (ou ambigu) dans les menus NGAP / CCAM / LOCAL de PAS` };
-      cotations.push(o);
-      for (const m of a.modificateurs) {
-        const om = pour(m);
-        if (om) cotations.push(om);
-        else manquants.push(`${m} (de ${a.code})`);
+      // prix de l'acte seul = montant Stellair moins ses modificateurs (QAJA005 [M] 104.48 = 77.60 + M 26.88)
+      const mods = a.modificateurs.map((m) => pour(m, NaN));
+      const prixMods = mods.reduce((t, m) => t + (m && !m.ambigu ? m.prix : 0), 0);
+      const o = pour(a.code, a.montant - prixMods);
+      if (!o) {
+        const proches = options.filter((x) => x.texte.includes(a.code)).map((x) => x.texte).slice(0, 4);
+        return { raison: `acte Stellair ${a.code} introuvable dans les menus NGAP / CCAM / LOCAL de PAS${proches.length ? ' (lignes approchantes : ' + proches.join(' ; ') + ')' : ''}` };
       }
+      if (o.ambigu) {
+        return { raison: `acte Stellair ${a.code} (${a.montant.toFixed(2)} €) : plusieurs lignes possibles dans PAS (${o.ambigu.map((x) => `${x.texte} {${x.prix}}`).join(' ; ')})` };
+      }
+      cotations.push(o);
+      a.modificateurs.forEach((m, i) => {
+        if (mods[i] && !mods[i].ambigu) cotations.push(mods[i]);
+        else manquants.push(`${m} (de ${a.code})`);
+      });
     }
     return { cotations, manquants };
   }
