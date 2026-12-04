@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prescriptions types (bêta)
 // @namespace    saisie-rapide-prescriptions
-// @version      0.2
+// @version      0.3
 // @description  Bulle 💊 : un appui prescrit un médicament type dans Pharmacie (onglet CAT) avec sa posologie
 // @match        https://somenor.net/*
 // @grant        none
@@ -21,6 +21,7 @@
      - poso      : [matin, midi, soir, coucher, nuit] ('' = case laissée vide)
      - duree     : nombre de jours ('' = laissé vide)
      - unite     : (facultatif) motif de l'unité à choisir dans la liste, ex. dose-poids
+     - texte     : (facultatif) texte libre écrit sous la posologie
      ===================================================================== */
   const MEDICAMENTS = [
     {
@@ -37,6 +38,14 @@
       poso: ['1', '1', '1', '', ''],
       duree: '7',
       unite: /dose.?poids/i,
+    },
+    {
+      nom: 'Furadantine 50 mg',
+      recherche: 'furadantine',
+      ligne: /^FURADANTINE 50 mg gél/i,
+      poso: ['2', '2', '2', '', ''],
+      duree: '7',
+      texte: 'Jusqu\'au résultat de l\'antibiogramme',
     },
   ];
 
@@ -136,6 +145,10 @@
         if (o) { setValue(s, o.value); break; }
       }
     }
+    // Texte libre sous la posologie (ex. « Jusqu'au résultat de l'antibiogramme »)
+    const libre = [...bloc.querySelectorAll('textarea')].find((t) => /^Texte libre/i.test(t.placeholder || ''));
+    if (med.texte && libre && !libre.value.includes(med.texte)) setValue(libre, med.texte);
+
     // Médicament enregistré depuis PAS : on remet chaque liste (voie, forme, Jour/Semaine…) comme enregistrée
     if (med.listes) {
       [...bloc.querySelectorAll('select')].forEach((s, i) => {
@@ -271,10 +284,11 @@
     while (d && !d.querySelector?.('input')) d = d.parentElement;
     const duree = d?.querySelector('input')?.value.trim() || '';
     const listes = [...bloc.querySelectorAll('select')].map((s) => propre(s.selectedOptions[0]?.text));
+    const texte = [...bloc.querySelectorAll('textarea')].find((t) => /^Texte libre/i.test(t.placeholder || ''))?.value.trim() || '';
     const nom = prompt(`Nom du bouton pour :\n${derniereLigne.ligne}\nPoso ${poso.map((v) => v || '0').join('-')}${duree ? ', ' + duree + ' j' : ''}`, derniereLigne.ligne);
     if (!nom) return;
     const liste = lirePerso().filter((m) => m.nom !== nom);
-    liste.push({ nom, ...derniereLigne, poso, duree, listes });
+    liste.push({ nom, ...derniereLigne, poso, duree, listes, ...(texte ? { texte } : {}) });
     if (!ecrirePerso(liste)) alert('Enregistrement impossible sur ce navigateur (stockage bloqué).');
   }
 
