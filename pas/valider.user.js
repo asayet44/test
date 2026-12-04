@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.1
+// @version      0.2
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -81,18 +81,25 @@
   }
 
   // Listes NGAP, CCAM, LOCAL : celles dont la 1re option est « [Choisir …] », dans l'ordre affiché
+  // (cherchées dans la zone Comptabilité : d'autres menus « [Choisir …] » existent ailleurs dans PAS)
+  const estChoisir = (s) => /Choisir/i.test(s.options[0]?.text || '');
+  function zoneCompta() {
+    let z = tuile('CB');
+    while (z && ![...z.querySelectorAll('select')].some(estChoisir)) z = z.parentElement;
+    return z;
+  }
   function listesCotation() {
-    const listes = [...document.querySelectorAll('select')].filter((s) => /Choisir/i.test(s.options[0]?.text || ''));
+    const listes = [...(zoneCompta()?.querySelectorAll('select') || [])].filter(estChoisir);
     const noms = ['NGAP', 'CCAM', 'LOCAL'];
     return Object.fromEntries(listes.slice(0, 3).map((s, i) => [noms[i], s]));
   }
-  const codeDe = (texteOption) => propre(texteOption);
-  // Cotations déjà ajoutées : « G {30} », « SNP (SAS) {15} » → « G », « SNP (SAS) »
-  const dejaCotees = () => [...document.querySelectorAll('*')]
-    .map((e) => texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/)?.[1]).filter(Boolean);
-  const trouveOption = (liste, texte) => [...liste.options].find(
-    (o) => propre(o.text) === texte || propre(o.text).startsWith(texte + ' ')
-  );
+  // « SNP (SAS) » correspond à l'option « SNP (SAS) {15} » ; « G » à « G {30} » (et pas à « VG {30} »)
+  const sansPrix = (t) => propre(t).replace(/\s*\{[\d.,]+\}$/, '');
+  const trouveOption = (liste, texte) => [...liste.options].find((o) => sansPrix(o.text) === sansPrix(texte));
+  // Cotations déjà ajoutées : les lignes « G {30} » sous les menus (pas les options des menus eux-mêmes)
+  const dejaCotees = () => [...(zoneCompta()?.querySelectorAll('*') || [])]
+    .filter((e) => !e.closest('select'))
+    .map((e) => texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/)?.[1]).filter(Boolean).map(sansPrix);
 
   // Bouton ✔ Valider : dans la barre fixe du bas (police, disquette, imprimante, ✔), le plus à droite
   function barreDuBas() {
@@ -149,11 +156,12 @@
 
     const listes = listesCotation();
     for (const c of r.cotations.filter((x) => x.actif)) {
-      const liste = listes[c.liste];
+      // dans sa liste (NGAP…), sinon dans les deux autres
+      const liste = [listes[c.liste], ...Object.values(listes)].find((l) => l && trouveOption(l, c.texte));
       const opt = liste && trouveOption(liste, c.texte);
-      if (!opt) return fin(false, `cotation « ${c.texte} » introuvable dans ${c.liste}`);
-      if (dejaCotees().some((d) => d === codeDe(opt.text) || codeDe(opt.text).startsWith(d + ' ') || d === c.texte)) {
-        etapes.push(`${c.texte} déjà présent`);
+      if (!opt) return fin(false, `cotation « ${c.texte} » introuvable dans les menus NGAP / CCAM / LOCAL`);
+      if (dejaCotees().includes(sansPrix(c.texte))) {
+        etapes.push(`${sansPrix(c.texte)} déjà présent`);
         continue;
       }
       setValue(liste, opt.value);
@@ -277,7 +285,7 @@
   // Intitulé du bouton : rappelle ce qui va être fait, ex. « ✔ G · 70 %+CB »
   function resume() {
     const r = lire();
-    const cot = r.cotations.filter((c) => c.actif).map((c) => c.texte).join('+') || 'sans cotation';
+    const cot = r.cotations.filter((c) => c.actif).map((c) => sansPrix(c.texte)).join('+') || 'sans cotation';
     const reg = { '70cb': '70 %+CB', tp: 'TP', cb: 'CB', aucun: '' }[r.reglement];
     return `✔ ${cot}${reg ? ' · ' + reg : ''}${r.valider ? '' : ' (sans valider)'}`;
   }
