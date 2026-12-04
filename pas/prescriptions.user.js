@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Prescriptions types (bêta)
 // @namespace    saisie-rapide-prescriptions
-// @version      0.3
+// @version      0.4
 // @description  Bulle 💊 : un appui prescrit un médicament type dans Pharmacie (onglet CAT) avec sa posologie
 // @match        https://somenor.net/*
 // @grant        none
@@ -124,6 +124,13 @@
     }).filter(Boolean);
   }
 
+  // Case « Texte libre » du médicament : la première zone de texte dans le bloc ou juste après lui
+  // (elle peut être en dehors du bloc Matin…Durée, et son libellé n'est pas forcément un placeholder)
+  function texteLibre(bloc) {
+    return [...document.querySelectorAll('textarea')].find((t) => !t.closest('#sr-presc')
+      && (bloc.contains(t) || bloc.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING));
+  }
+
   function remplirPoso(bloc, med) {
     // Les 5 cases sous Matin, Midi, Soir, Coucher, Nuit
     const tableau = feuilles('Matin', bloc)[0];
@@ -146,8 +153,9 @@
       }
     }
     // Texte libre sous la posologie (ex. « Jusqu'au résultat de l'antibiogramme »)
-    const libre = [...bloc.querySelectorAll('textarea')].find((t) => /^Texte libre/i.test(t.placeholder || ''));
+    const libre = texteLibre(bloc);
     if (med.texte && libre && !libre.value.includes(med.texte)) setValue(libre, med.texte);
+    if (med.texte && !libre) console.warn('[Prescriptions β] case Texte libre introuvable');
 
     // Médicament enregistré depuis PAS : on remet chaque liste (voie, forme, Jour/Semaine…) comme enregistrée
     if (med.listes) {
@@ -284,7 +292,7 @@
     while (d && !d.querySelector?.('input')) d = d.parentElement;
     const duree = d?.querySelector('input')?.value.trim() || '';
     const listes = [...bloc.querySelectorAll('select')].map((s) => propre(s.selectedOptions[0]?.text));
-    const texte = [...bloc.querySelectorAll('textarea')].find((t) => /^Texte libre/i.test(t.placeholder || ''))?.value.trim() || '';
+    const texte = texteLibre(bloc)?.value.trim() || '';
     const nom = prompt(`Nom du bouton pour :\n${derniereLigne.ligne}\nPoso ${poso.map((v) => v || '0').join('-')}${duree ? ', ' + duree + ' j' : ''}`, derniereLigne.ligne);
     if (!nom) return;
     const liste = lirePerso().filter((m) => m.nom !== nom);
