@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.2
+// @version      1.3
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -125,6 +125,18 @@
       if (s2 !== sig) { sig = s2; depuis = Date.now(); } else if (Date.now() - depuis >= calmeMs) return;
     }
   }
+  // Bouton « Ok » de la fenêtre « Terminer la fiche ? » de Somelog
+  async function attendreOk() {
+    let ok = null;
+    await attendre(() => {
+      const q = parTexte('Terminer la fiche ?')[0] || parTexte('Terminer la fiche')[0];
+      if (!q) return false;
+      for (let boite = q.parentElement; boite && !ok; boite = boite.parentElement) ok = parTexte('Ok', boite)[0] || parTexte('OK', boite)[0];
+      return !!ok;
+    }, 4000);
+    if (ok) cliquable(ok).click();
+    return !!ok;
+  }
   async function attendre(test, maxMs) {
     for (let t = 0; t < maxMs; t += 150) { if (test()) return true; await pause(150); }
     return false;
@@ -159,9 +171,6 @@
   const nombre = (t) => parseFloat(String(t || '').replace(/[^\d,.]/g, '').replace(',', '.'));
   const egal = (a, b) => Math.abs(a - b) < 0.011;
 
-  const CLE_UTILISEE = 'sr-fse-utilisee';
-  const dejaUtilisee = () => { try { return Number(localStorage.getItem(CLE_UTILISEE)); } catch { return 0; } };
-  const marquerUtilisee = (t) => { try { localStorage.setItem(CLE_UTILISEE, String(t)); } catch { /* stockage bloqué */ } };
 
   // { fse } : la dernière FSE transmise par le script Stellair ; sinon { raison }
   function fseStellair() {
@@ -172,8 +181,7 @@
     if (age > 15) return { raison: `le script « Stellair FSE sans CB » ne répond plus depuis ${age} s dans cet onglet (version ${pont.version || 'ancienne'}) : recharge l'onglet Somelog (⌘R)` };
     const f = pont.fse;
     if (!f || !f.t || f.total === undefined) return { raison: 'aucune FSE Stellair transmise (recharge l\'onglet Stellair, puis refais la FSE jusqu\'au récapitulatif)' };
-    // Pas de contrôle du patient (c'est le médecin qui choisit) ; seule garde : une FSE ne sert qu'une fois
-    if (dejaUtilisee() === f.t) return { raison: 'la dernière FSE Stellair a déjà servi à valider une consultation : fais la FSE de ce patient d\'abord' };
+    // Aucun contrôle du patient ni du nombre d'utilisations : c'est le médecin qui décide
     const fse = { t: f.t, mode: f.mode, ald: !!f.ald, total: nombre(f.total), tiers: nombre(f.amo) + (nombre(f.amc) || 0), patient: nombre(f.patient),
       texte: `${f.texteCotation || ''}\n${f.texteRecap || ''}`, paiement: f.paiement || 'Carte bancaire', actes: f.actes || [] };
     if ([fse.total, fse.patient].some(isNaN)) return { raison: 'montants de la FSE illisibles' };
@@ -378,9 +386,14 @@
       const v = boutonValider();
       if (!v) return fin(false, 'bouton ✔ Valider introuvable (rien n\'a été validé)');
       await pause(300);
+      // « Terminer la fiche ? » : Ok (fenêtre de Somelog, ou boîte du navigateur selon les cas)
+      const confirmer = window.confirm;
+      window.confirm = (m) => (/Terminer la fiche/i.test(m || '') ? true : confirmer.call(window, m));
       v.click();
       etapes.push('Valider');
-      if (fse) marquerUtilisee(fse.t);
+      const ok = await attendreOk();
+      window.confirm = confirmer;
+      if (ok) etapes.push('Terminer la fiche : Ok');
     }
     return fin(true);
   }
