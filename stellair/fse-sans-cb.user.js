@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      0.7
+// @version      0.8
 // @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -217,11 +217,22 @@
     const m = texte.match(new RegExp(libelle + '\\s*([\\d.,]+)\\s*€'));
     return m ? m[1].replace('.', ',') + ' €' : '?';
   };
+  // Actes du tableau « Prestations » du récapitulatif : « Le 04/12/2026  QAJA005 [M]  104.48 €  70 % … »
+  function lireActes(texte) {
+    const zone = texte.split(/Prestations/)[1]?.split(/Détails facture/)[0] || '';
+    return [...zone.matchAll(/Le \d\d\/\d\d\/\d{4}\s+([A-Z][A-Z0-9]*)\s*(?:\[([A-Z0-9, ]+)\])?\s+([\d.,]+)\s*€/g)]
+      .map((m) => ({ code: m[1], modificateurs: m[2] ? m[2].split(/[, ]+/).filter(Boolean) : [], montant: parseFloat(m[3].replace(',', '.')) }));
+  }
+  console.assert(JSON.stringify(lireActes('Prestations\nDate\tActe\tMontant\nLe 04/12/2026\tQAJA005 [M]\t104.48 €\t70 %\nLe 04/12/2026\tSNP\t15.00 €\nDétails facture'))
+    === '[{"code":"QAJA005","modificateurs":["M"],"montant":104.48},{"code":"SNP","modificateurs":[],"montant":15}]');
+  const libelleActes = (actes) => (actes || []).map((a) => a.code + (a.modificateurs.length ? ` [${a.modificateurs.join(',')}]` : '')).join(' + ');
+
   function lireRecap(texte) {
     return {
       mode: norm((texte.match(/Facturation - ([^\n]+)/) || [])[1]),
       total: euros(texte, 'Total facture'), amo: euros(texte, 'Part AMO'), amc: euros(texte, 'Part AMC'),
       patient: euros(texte, 'À payer par le patient'),
+      actes: lireActes(texte),
     };
   }
   console.assert(lireRecap('Facturation - Tiers payant AMO\nTotal facture\n30.00 €\nPart AMO\n21.00 €').amo === '21,00 €');
@@ -670,7 +681,7 @@
     if (resume.total) {
       const r = document.createElement('div');
       r.style.cssText = 'font-size:11px;color:#333;border-top:1px solid #ddd;padding-top:4px;white-space:pre-line';
-      r.textContent = ['Dernière FSE :', resume.ald && 'ALD', resume.mode,
+      r.textContent = ['Dernière FSE :', resume.ald && 'ALD', resume.mode, resume.actes?.length && `Cotation : ${libelleActes(resume.actes)}`,
         `Total ${resume.total} (AMO ${resume.amo}, AMC ${resume.amc})`, `Patient ${resume.patient}`,
         resume.validee ? '✔ validée' : 'non validée par le script', resume.reglement].filter(Boolean).join('\n');
       panneau.append(r);

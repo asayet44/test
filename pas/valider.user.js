@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.5
+// @version      0.6
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -145,7 +145,7 @@
       return { raison: `la dernière FSE Stellair n'est pas celle de ce patient (${f.somelog ? f.somelog.nom : 'patient inconnu'})` };
     }
     const fse = { mode: f.mode, ald: !!f.ald, total: nombre(f.total), tiers: nombre(f.amo) + (nombre(f.amc) || 0), patient: nombre(f.patient),
-      texte: `${f.texteCotation || ''}\n${f.texteRecap || ''}`, paiement: f.paiement || 'Carte bancaire' };
+      texte: `${f.texteCotation || ''}\n${f.texteRecap || ''}`, paiement: f.paiement || 'Carte bancaire', actes: f.actes || [] };
     if ([fse.total, fse.patient].some(isNaN)) return { raison: 'montants de la FSE illisibles' };
     if (isNaN(fse.tiers)) fse.tiers = fse.total - fse.patient;
     return { fse };
@@ -158,7 +158,32 @@
   // Moyen de paiement choisi dans Stellair → tuile de PAS (CB par défaut)
   const tuilePatient = (paiement) => (/esp/i.test(paiement) ? 'ESP' : /ch[eè]que/i.test(paiement) ? 'CHQ' : /virement/i.test(paiement) ? 'VIR' : 'CB');
 
-  // Cotation de la FSE → options des menus NGAP / CCAM / LOCAL de PAS.
+  // Actes lus dans le récapitulatif Stellair (G, SNP, QAJA005 [M]…) → options des menus de PAS.
+  // SNP → « SNP (SAS) » ; un modificateur ([M]) est ajouté comme sa propre option s'il existe dans PAS.
+  function cotationDesActes(actes) {
+    const options = Object.entries(listesCotation()).flatMap(([liste, menu]) =>
+      [...menu.options].slice(1).map((o) => ({ liste, texte: sansPrix(o.text) })));
+    const pour = (code) => {
+      const exact = options.filter((o) => o.texte === code);
+      const proches = options.filter((o) => o.texte.split(' ')[0] === code);
+      return exact.length === 1 ? exact[0] : !exact.length && proches.length === 1 ? proches[0] : null;
+    };
+    const cotations = [];
+    const manquants = [];
+    for (const a of actes) {
+      const o = pour(a.code);
+      if (!o) return { raison: `acte Stellair ${a.code} introuvable (ou ambigu) dans les menus NGAP / CCAM / LOCAL de PAS` };
+      cotations.push(o);
+      for (const m of a.modificateurs) {
+        const om = pour(m);
+        if (om) cotations.push(om);
+        else manquants.push(`${m} (de ${a.code})`);
+      }
+    }
+    return { cotations, manquants };
+  }
+
+  // Cotation de la FSE → options des menus NGAP / CCAM / LOCAL de PAS (secours si les actes n'ont pas été lus).
   // Un code (G, SNP, VG, DEQP003…) est candidat s'il figure comme mot dans les pages Stellair ; on retient
   // la seule combinaison de candidats dont les prix PAS font exactement le total de la FSE.
   function cotationDeLaFSE(fse) {
@@ -232,10 +257,14 @@
     }
 
     let aCoter = r.cotations.filter((x) => x.actif);
+    let manquants = [];
     if (fse) {
-      const c = cotationDeLaFSE(fse);
+      // les actes du récapitulatif Stellair ; sinon, déduction par les codes et le total
+      const c = fse.actes.length ? cotationDesActes(fse.actes) : cotationDeLaFSE(fse);
       if (!c.cotations) return fin(false, c.raison);
       aCoter = c.cotations;
+      manquants = c.manquants || [];
+      etapes.push(`cotation Stellair : ${fse.actes.length ? fse.actes.map((a) => a.code + (a.modificateurs.length ? ` [${a.modificateurs}]` : '')).join(' + ') : aCoter.map((x) => x.texte).join(' + ')}`);
     }
     const listes = listesCotation();
     for (const c of aCoter) {
@@ -257,7 +286,10 @@
     let patient = 'CB';
     if (fse) {
       const t = totalPAS();
-      if (!egal(t, fse.total)) return fin(false, `total PAS ${isNaN(t) ? 'illisible' : t.toFixed(2)} ≠ total FSE Stellair ${fse.total.toFixed(2)} : vérifie la cotation`);
+      if (!egal(t, fse.total)) {
+        return fin(false, `total PAS ${isNaN(t) ? 'illisible' : t.toFixed(2)} ≠ total FSE Stellair ${fse.total.toFixed(2)} : vérifie la cotation`
+          + (manquants.length ? ` (modificateur non trouvé dans PAS : ${manquants.join(', ')} — ajoute-le à la main puis réappuie sur ✔)` : ''));
+      }
       reglement = reglementPour(fse);
       patient = tuilePatient(fse.paiement);
       etapes.push(`FSE Stellair ${fse.mode || ''}${fse.ald ? ' (ALD)' : ''}${fse.patient > 0 ? ', ' + fse.paiement : ''}`.trim());
