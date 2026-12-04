@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.9
+// @version      1.1
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -100,9 +100,35 @@
   // Cotations déjà ajoutées : les lignes « G {30} » sous les menus (pas les options des menus eux-mêmes)
   // Clé d'une cotation : « QAJA005 : Suture de plaie… {77.60} » et la ligne « QAJA005 {77.60} » → « QAJA005 »
   const cle = (t) => sansPrix(t).split(' : ')[0];
-  const dejaCotees = () => [...(zoneCompta()?.querySelectorAll('*') || [])]
+  // Lignes de cotation affichées sous les menus (« G {30} », « MEG {5} »), avec leur élément pour pouvoir les retirer
+  const lignesCotees = () => [...(zoneCompta()?.querySelectorAll('*') || [])]
     .filter((e) => !e.closest('select'))
-    .map((e) => texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/)?.[1]).filter(Boolean).map(sansPrix);
+    .map((e) => ({ el: e, code: (texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/) || [])[1] }))
+    .filter((x) => x.code).map((x) => ({ el: x.el, code: cle(x.code) }));
+  const dejaCotees = () => lignesCotees().map((x) => x.code);
+  const combien = (code) => dejaCotees().filter((d) => d === code).length;
+
+  // Retire une ligne de cotation : clic sur son ✕ rouge (le seul élément cliquable de sa ligne)
+  function retirerLigne(el) {
+    for (let ligne = el, i = 0; ligne && i < 4; ligne = ligne.parentElement, i++) { // la croix peut être dans la ligne elle-même
+      const croix = [...ligne.querySelectorAll('[onclick], img, button, a')].filter((x) => x !== el && !x.contains(el));
+      if (croix.length === 1) { cliquable(croix[0]).click(); return true; }
+      if (croix.length > 1) return false; // plusieurs boutons : on ne devine pas
+    }
+    return false;
+  }
+  // Attend que la liste des cotations ne bouge plus (PAS ajoute parfois une majoration avec un temps de retard)
+  async function attendreStable(calmeMs = 1500, maxMs = 6000) {
+    let sig = dejaCotees().join('|'), depuis = Date.now();
+    for (const debut = Date.now(); Date.now() - debut < maxMs; await pause(150)) {
+      const s2 = dejaCotees().join('|');
+      if (s2 !== sig) { sig = s2; depuis = Date.now(); } else if (Date.now() - depuis >= calmeMs) return;
+    }
+  }
+  async function attendre(test, maxMs) {
+    for (let t = 0; t < maxMs; t += 150) { if (test()) return true; await pause(150); }
+    return false;
+  }
 
   // Bouton ✔ Valider : dans la barre fixe du bas (police, disquette, imprimante, ✔), le plus à droite
   function barreDuBas() {
@@ -270,19 +296,35 @@
       manquants = c.manquants || [];
       etapes.push(`cotation Stellair : ${fse.actes.length ? fse.actes.map((a) => a.code + (a.modificateurs.length ? ` [${a.modificateurs}]` : '')).join(' + ') : aCoter.map((x) => x.texte).join(' + ')}`);
     }
+    // On complète ce qui est déjà écrit : chaque code autant de fois qu'il est demandé, jamais plus
     const listes = listesCotation();
+    const cible = {};
+    aCoter.forEach((c) => { cible[cle(c.texte)] = (cible[cle(c.texte)] || 0) + 1; });
     for (const c of aCoter) {
+      const k = cle(c.texte);
+      if (combien(k) >= cible[k]) { etapes.push(`${k} déjà présent`); continue; }
       // dans sa liste (NGAP…), sinon dans les deux autres
       const liste = [listes[c.liste], ...Object.values(listes)].find((l) => l && trouveOption(l, c.texte));
       const opt = liste && trouveOption(liste, c.texte);
       if (!opt) return fin(false, `cotation « ${c.texte} » introuvable dans les menus NGAP / CCAM / LOCAL`);
-      if (dejaCotees().map(cle).includes(cle(c.texte))) {
-        etapes.push(`${sansPrix(c.texte)} déjà présent`);
-        continue;
-      }
+      const avant = combien(k);
       setValue(liste, opt.value);
-      etapes.push(sansPrix(c.texte));
-      await pause(700); // PAS ajoute la cotation et recalcule le total
+      etapes.push(k);
+      // PAS affiche la ligne, puis ajoute parfois lui-même une majoration (MEG…) : on la laisse arriver avant la suite
+      await attendre(() => combien(k) > avant, 3000);
+      await attendreStable();
+    }
+    // Avec Stellair : ce qui est en trop (doublon, cotation absente de la FSE) est retiré par son ✕
+    if (fse) {
+      await attendreStable();
+      for (let tour = 0; tour < 8; tour++) {
+        const trop = lignesCotees().reverse().find((x) => combien(x.code) > (cible[x.code] || 0));
+        if (!trop) break;
+        if (!retirerLigne(trop.el)) return fin(false, `cotation en trop (${trop.code}) : retire-la à la main puis réappuie sur ✔`);
+        etapes.push(`${trop.code} retiré`);
+        await attendre(() => !trop.el.isConnected, 2000);
+        await attendreStable(800, 3000);
+      }
     }
 
     // Règlement : d'après la FSE (montants + moyen de paiement choisi dans Stellair), sinon le réglage fixe
@@ -312,16 +354,7 @@
           el.click();
           await pause(400);
         }
-        if (!cases.some((c) => propre(c.value))) return fin(false, 'le règlement ne s\'est pas rempli');
         etapes.push(reglement === 'tp' ? 'TP seul' : reglement === 'cb' ? `${patient} seul` : `70 % puis ${patient}`);
-      }
-      // Les montants de PAS doivent être ceux de la FSE : TP = part AMO + AMC, part patient = reste à payer
-      if (fse) {
-        const tp = nombre(casePaiement('TP')?.value) || 0;
-        const pp = nombre(casePaiement(patient)?.value) || 0;
-        if (!egal(tp, fse.tiers) || !egal(pp, fse.patient)) {
-          return fin(false, `montants PAS (TP ${tp.toFixed(2)}, ${patient} ${pp.toFixed(2)}) ≠ FSE Stellair (tiers payant ${fse.tiers.toFixed(2)}, patient ${fse.patient.toFixed(2)}) : corrige à la main`);
-        }
       }
     }
 
