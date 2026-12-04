@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      0.5
+// @version      0.7
 // @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -227,9 +227,12 @@
   console.assert(lireRecap('Facturation - Tiers payant AMO\nTotal facture\n30.00 €\nPart AMO\n21.00 €').amo === '21,00 €');
 
   let surRecap = false;
+  // Texte de la page de cotation (actes G, SNP, VG…), relu par le script PAS pour reprendre la même cotation
+  let texteCotation = '';
   function surveillerRecap() {
+    if (totalActes() > 0) texteCotation = document.body.innerText.slice(0, 8000);
     const m = montantPatient(document.body.innerText);
-    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), somelog: patientSomelog(), t: Date.now() }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
+    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), somelog: patientSomelog(), t: Date.now(), texteCotation, texteRecap: document.body.innerText.slice(0, 8000) }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
     surRecap = m !== null;
   }
 
@@ -365,7 +368,7 @@
         const mode = MODES[flux.choix];
         if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
         cliquer(cliquable(plusBas(chercher('Enregistrer'))));
-        noter({ reglement: `Règlement ${mode.nom} enregistré dans Stellair` });
+        noter({ reglement: `Règlement ${mode.nom} enregistré dans Stellair`, paiement: mode.nom });
         // CB : le montant reste affiché dans le panneau, à saisir sur le SumUp. Autre mode : plus rien à encaisser.
         if (mode.sumup) terminer(`FSE validée ✔, saisis ${eur(cb)} sur le SumUp`);
         else { terminer(`FSE validée ✔, règlement ${mode.nom} enregistré`); fixerCb(0); }
@@ -403,6 +406,17 @@
   }
 
   // Type de règlement : liste native (select), sinon on vérifie que Stellair l'affiche déjà.
+  // Moyen de paiement choisi à la main sur la page « Reste à payer patient » : retenu au clic sur Enregistrer,
+  // pour que le script PAS mette la part patient sur la bonne tuile (CB, ESP, CHQ…)
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || e.target.closest('#sfc-panneau') || !/^Enregistrer$/.test(norm(e.target.closest('button, a, [role="button"]')?.textContent || e.target.textContent))) return;
+    if (!present(/^Reste à payer patient/)) return;
+    for (const liste of document.querySelectorAll('select')) {
+      const choisi = norm(liste.selectedOptions[0]?.textContent);
+      if (visible(liste) && /^(Carte bancaire|Esp[eè]ces|Ch[eè]que|Virement)/i.test(choisi)) return noter({ paiement: choisi });
+    }
+  }, true);
+
   function choisirType(re) {
     for (const liste of document.querySelectorAll('select')) {
       const opt = [...liste.options].find((o) => re.test(norm(o.textContent)));
@@ -445,6 +459,7 @@
     miroir = false;
     activite = Date.now();
     noter({}, true);
+    texteCotation = ''; // pas de reprise de la cotation du patient précédent
     fixerCb(0); // le montant de la FSE précédente n'a plus lieu d'être
     flux.somelog = patientSomelog();
     if (ici) sauterPages();
