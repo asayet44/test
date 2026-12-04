@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.6
+// @version      0.7
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -98,6 +98,8 @@
   const sansPrix = (t) => propre(t).replace(/\s*\{[\d.,]+\}$/, '');
   const trouveOption = (liste, texte) => [...liste.options].find((o) => sansPrix(o.text) === sansPrix(texte));
   // Cotations déjà ajoutées : les lignes « G {30} » sous les menus (pas les options des menus eux-mêmes)
+  // Clé d'une cotation : « QAJA005 : Suture de plaie… {77.60} » et la ligne « QAJA005 {77.60} » → « QAJA005 »
+  const cle = (t) => sansPrix(t).split(' : ')[0];
   const dejaCotees = () => [...(zoneCompta()?.querySelectorAll('*') || [])]
     .filter((e) => !e.closest('select'))
     .map((e) => texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/)?.[1]).filter(Boolean).map(sansPrix);
@@ -206,7 +208,7 @@
       const choix = candidats.filter((_, i) => masque & (1 << i));
       const somme = choix.reduce((t, c) => t + c.prix, 0);
       // les cotations déjà présentes dans PAS doivent faire partie de la combinaison
-      if (egal(somme, fse.total) && deja.every((d) => choix.some((c) => c.texte === d))) solutions.push(choix);
+      if (egal(somme, fse.total) && deja.every((d) => choix.some((c) => cle(c.texte) === cle(d)))) solutions.push(choix);
     }
     const lus = candidats.map((c) => `${c.texte} ${c.prix}`).join(', ') || 'aucun';
     if (!solutions.length) return { raison: `aucune combinaison de codes ne fait ${fse.total.toFixed(2)} € (codes lus dans Stellair : ${lus}${deja.length ? ' ; déjà dans PAS : ' + deja.join(', ') : ''})` };
@@ -272,7 +274,7 @@
       const liste = [listes[c.liste], ...Object.values(listes)].find((l) => l && trouveOption(l, c.texte));
       const opt = liste && trouveOption(liste, c.texte);
       if (!opt) return fin(false, `cotation « ${c.texte} » introuvable dans les menus NGAP / CCAM / LOCAL`);
-      if (dejaCotees().includes(sansPrix(c.texte))) {
+      if (dejaCotees().map(cle).includes(cle(c.texte))) {
         etapes.push(`${sansPrix(c.texte)} déjà présent`);
         continue;
       }
