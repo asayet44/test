@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      0.4
+// @version      0.5
 // @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -26,6 +26,10 @@
         .map(texte).filter((t) => t.length < 120)
         .map((t) => t.match(RE_ENTETE)).filter(Boolean).sort((a, b) => a[0].length - b[0].length)[0];
       if (!m) return;
+      // Pont vers le script PAS « Valider » : dernière FSE + patient affiché, dans le stockage de somenor.net
+      try {
+        localStorage.setItem('sr-derniere-fse', JSON.stringify({ fse: GM_getValue('fse-pour-pas', null), patient: { nom: m[1], ddn: m[2] }, vu: Date.now() }));
+      } catch (e) { /* stockage bloqué */ }
       const cle = m[1] + m[2];
       if (cle === dernier && Date.now() - ecrit < 60000) return; // réécrit chaque minute pour rester « récent »
       dernier = cle;
@@ -206,6 +210,7 @@
   function noter(champs, neuf = false) {
     resume = { ...(neuf ? {} : resume), ...champs };
     try { sessionStorage.setItem(CLE_RESUME, JSON.stringify(resume)); } catch (e) { /* stockage bloqué */ }
+    GM_setValue('fse-pour-pas', resume); // relu côté somenor.net pour le règlement dans PAS
     dessiner();
   }
   const euros = (texte, libelle) => {
@@ -224,7 +229,7 @@
   let surRecap = false;
   function surveillerRecap() {
     const m = montantPatient(document.body.innerText);
-    if (m !== null && !surRecap) { noter(lireRecap(document.body.innerText), !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
+    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), somelog: patientSomelog(), t: Date.now() }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
     surRecap = m !== null;
   }
 

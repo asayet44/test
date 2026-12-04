@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.2
+// @version      0.3
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -22,6 +22,7 @@
     ],
     reglement: '70cb', // '70cb' = 70 % puis CB · 'tp' = TP seul · 'cb' = CB seul · 'aucun'
     valider: true,     // clique sur ✔ (en bas, à droite de l'imprimante) à la fin
+    stellair: true,    // règlement choisi d'après la dernière FSE Stellair du patient (script « Stellair FSE sans CB »)
   };
   const CLE = 'sr-valider-reglages';
   const lire = () => { try { return { ...DEFAUT, ...JSON.parse(localStorage.getItem(CLE)) }; } catch { return { ...DEFAUT }; } };
@@ -126,6 +127,35 @@
     return barre.length === 4 ? barre[3] : null; // 4 icônes attendues : on prend la dernière
   }
 
+  /* ===== Dernière FSE Stellair (transmise par le script « Stellair FSE sans CB ») ===== */
+  const FSE_RECENTE_MS = 30 * 60 * 1000;
+  const nombre = (t) => parseFloat(String(t || '').replace(/[^\d,.]/g, '').replace(',', '.'));
+  const egal = (a, b) => Math.abs(a - b) < 0.011;
+
+  // { fse } si la FSE est récente et faite pour le patient affiché dans PAS ; sinon { raison }
+  function fseStellair() {
+    let pont;
+    try { pont = JSON.parse(localStorage.getItem('sr-derniere-fse')); } catch { pont = null; }
+    if (!pont || Date.now() - pont.vu > 15000) return { raison: 'script « Stellair FSE sans CB » absent ou trop ancien (version 0.5 nécessaire)' };
+    const f = pont.fse;
+    if (!f || !f.t || f.total === undefined) return { raison: 'aucune FSE Stellair enregistrée' };
+    if (Date.now() - f.t > FSE_RECENTE_MS) return { raison: 'la dernière FSE Stellair a plus de 30 minutes' };
+    if (!f.somelog || f.somelog.nom !== pont.patient.nom || f.somelog.ddn !== pont.patient.ddn) {
+      return { raison: `la dernière FSE Stellair n'est pas celle de ce patient (${f.somelog ? f.somelog.nom : 'patient inconnu'})` };
+    }
+    const fse = { mode: f.mode, ald: !!f.ald, total: nombre(f.total), tiers: nombre(f.amo) + (nombre(f.amc) || 0), patient: nombre(f.patient) };
+    if ([fse.total, fse.patient].some(isNaN)) return { raison: 'montants de la FSE illisibles' };
+    if (isNaN(fse.tiers)) fse.tiers = fse.total - fse.patient;
+    return { fse };
+  }
+  // Règlement à faire dans PAS : rien à payer → TP seul ; tout à payer → CB seul ; sinon 70 % puis CB
+  const reglementPour = (fse) => (egal(fse.patient, 0) ? 'tp' : egal(fse.patient, fse.total) ? 'cb' : '70cb');
+  console.assert(reglementPour({ total: 50, patient: 0 }) === 'tp' && reglementPour({ total: 30, patient: 30 }) === 'cb'
+    && reglementPour({ total: 45, patient: 13.5 }) === '70cb');
+
+  // Total affiché par PAS sous les cotations (« Total : 45.00 »)
+  const totalPAS = () => nombre((zoneCompta()?.textContent.match(/Total\s*:\s*([\d.,]+)/) || [])[1]);
+
   /* ===== Le bouton ✔ ===== */
   async function valider(b) {
     const r = lire();
@@ -169,12 +199,26 @@
       await pause(700); // PAS ajoute la cotation et recalcule le total
     }
 
-    if (r.reglement !== 'aucun') {
+    // Règlement : d'après la FSE Stellair si l'option est active, sinon le réglage fixe
+    let reglement = r.reglement;
+    let fse = null;
+    if (r.stellair) {
+      const lu = fseStellair();
+      if (!lu.fse) return fin(false, `${lu.raison}. Règlement non fait (désactive « D'après la FSE Stellair » dans ⚙ pour utiliser le réglage fixe).`);
+      fse = lu.fse;
+      // La cotation de PAS doit donner le même total que la FSE (SNP ou ECG oublié d'un côté…)
+      const t = totalPAS();
+      if (!egal(t, fse.total)) return fin(false, `total PAS ${isNaN(t) ? 'illisible' : t.toFixed(2)} ≠ total FSE Stellair ${fse.total.toFixed(2)} : vérifie la cotation`);
+      reglement = reglementPour(fse);
+      etapes.push(`FSE Stellair ${fse.mode || ''}${fse.ald ? ' (ALD)' : ''}`.trim());
+    }
+
+    if (reglement !== 'aucun') {
       const cases = ['TP', 'CB', 'ESP', 'CHQ', 'VIR'].map(casePaiement).filter(Boolean);
       if (cases.some((c) => propre(c.value))) {
         etapes.push('règlement déjà saisi, laissé tel quel'); // jamais de double encaissement
       } else {
-        const ordre = { '70cb': [tuile70, () => tuile('CB')], tp: [() => tuile('TP')], cb: [() => tuile('CB')] }[r.reglement];
+        const ordre = { '70cb': [tuile70, () => tuile('CB')], tp: [() => tuile('TP')], cb: [() => tuile('CB')] }[reglement];
         for (const t of ordre) {
           const el = t();
           if (!el) return fin(false, 'tuile de règlement introuvable');
@@ -182,7 +226,15 @@
           await pause(400);
         }
         if (!cases.some((c) => propre(c.value))) return fin(false, 'le règlement ne s\'est pas rempli');
-        etapes.push(REGLEMENTS[r.reglement]);
+        etapes.push(REGLEMENTS[reglement]);
+      }
+      // Les montants de PAS doivent être ceux de la FSE : TP = part AMO + AMC, CB = reste à payer
+      if (fse) {
+        const tp = nombre(casePaiement('TP')?.value) || 0;
+        const cb = nombre(casePaiement('CB')?.value) || 0;
+        if (!egal(tp, fse.tiers) || !egal(cb, fse.patient)) {
+          return fin(false, `montants PAS (TP ${tp.toFixed(2)}, CB ${cb.toFixed(2)}) ≠ FSE Stellair (tiers payant ${fse.tiers.toFixed(2)}, patient ${fse.patient.toFixed(2)}) : corrige à la main`);
+        }
       }
     }
 
@@ -286,7 +338,7 @@
   function resume() {
     const r = lire();
     const cot = r.cotations.filter((c) => c.actif).map((c) => sansPrix(c.texte)).join('+') || 'sans cotation';
-    const reg = { '70cb': '70 %+CB', tp: 'TP', cb: 'CB', aucun: '' }[r.reglement];
+    const reg = r.stellair ? 'Stellair' : { '70cb': '70 %+CB', tp: 'TP', cb: 'CB', aucun: '' }[r.reglement];
     return `✔ ${cot}${reg ? ' · ' + reg : ''}${r.valider ? '' : ' (sans valider)'}`;
   }
 
@@ -331,7 +383,8 @@
         el('h5', { textContent: 'Cotation' }),
         ...cotations, ajout,
         el('h5', { textContent: 'Règlement' }),
-        choixReglement,
+        interrupteur('D\'après la FSE Stellair', r.stellair, (v) => maj({ stellair: v })),
+        ...(r.stellair ? [el('div', { textContent: 'Rien à payer → TP seul · tout à payer → CB seul · sinon 70 % puis CB. Montants vérifiés avec la FSE.', style: 'font-size:12px;color:#667' })] : [choixReglement]),
         el('h5', { textContent: 'Fin' }),
         interrupteur('Cliquer sur ✔ Valider', r.valider, (v) => maj({ valider: v })),
         bouton('🔍 Rapport de mise au point', 'outil', rapport),
