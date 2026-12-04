@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      0.3
+// @version      0.4
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -138,7 +138,8 @@
     try { pont = JSON.parse(localStorage.getItem('sr-derniere-fse')); } catch { pont = null; }
     if (!pont || Date.now() - pont.vu > 15000) return { raison: 'script « Stellair FSE sans CB » absent ou trop ancien (version 0.5 nécessaire)' };
     const f = pont.fse;
-    if (!f || !f.t || f.total === undefined) return { raison: 'aucune FSE Stellair enregistrée' };
+    // Une FSE faite avant la mise à jour 0.5 du script Stellair (onglet Stellair pas rechargé) n'est pas transmise
+    if (!f || !f.t || f.total === undefined) return { raison: 'aucune FSE Stellair transmise depuis la mise à jour (recharge l\'onglet Stellair, puis repasse la carte Vitale)' };
     if (Date.now() - f.t > FSE_RECENTE_MS) return { raison: 'la dernière FSE Stellair a plus de 30 minutes' };
     if (!f.somelog || f.somelog.nom !== pont.patient.nom || f.somelog.ddn !== pont.patient.ddn) {
       return { raison: `la dernière FSE Stellair n'est pas celle de ce patient (${f.somelog ? f.somelog.nom : 'patient inconnu'})` };
