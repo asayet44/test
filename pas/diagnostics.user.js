@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Diagnostics CIM-10 (bêta)
 // @namespace    saisie-rapide-diagnostics
-// @version      0.2
-// @description  Bulle 🏷 : ajoute le diagnostic de la ligne « Diagnostic : » de la dictée (ou d'après les mots-clés) ; copie la liste des diagnostics Somelog
+// @version      0.3
+// @description  Bulle 🏷 : ajoute le diagnostic de la ligne « Diagnostic : » de la dictée (ou d'après les mots-clés) ; pastille 🎙 du diagnostic dit pendant la dictée Mac ; copie la liste des diagnostics Somelog
 // @match        https://somenor.net/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
 // @updateURL    https://raw.githubusercontent.com/asayet44/test/main/pas/diagnostics.user.js
 // @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/pas/diagnostics.user.js
 // ==/UserScript==
@@ -223,6 +224,8 @@
     #sr-diag .fait { background: #2e9e5b; color: #fff; }
     #sr-diag .retire { background: #d64545; color: #fff; }
     #sr-diag .preuve { display: block; font-size: 11px; opacity: .7; }
+    #sr-diag .pastilles { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+    #sr-diag .dicte { background: #2f6fd6; color: #fff; font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
     #sr-diag .vide { font-size: 13px; color: #667; padding: 4px 2px; }
     #sr-diag .outil { background: transparent; color: #778; font-size: 12px; }
     #sr-diag .panneau { pointer-events: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
@@ -304,7 +307,44 @@
     document.addEventListener('pointerdown', (e) => {
       if (e.isTrusted && racine.isConnected && !racine.contains(e.target)) { panneau.hidden = true; principal.classList.remove('ouvert'); }
     }, true);
-    racine.append(panneau, principal);
+
+    /* Diagnostic dit pendant la dictée (Mac, ~/Code/dictee-beta, « Diagnostic : … ») : pastille 🎙, un clic l'ajoute.
+       Le Mac ne publie qu'un intitulé exact de la liste Somelog, valable 5 min ; la pastille disparaît si la page
+       de consultation change (autre patient). Mac éteint = rien ne s'affiche. */
+    const pastilles = document.createElement('div');
+    pastilles.className = 'pastilles';
+    let vu = Number(sessionStorage.getItem('sr-diag-vu') || 0), montre = 0, champ = null;
+    const effacer = () => { montre = 0; champ = null; pastilles.replaceChildren(); };
+    function montrer(noms) {
+      pastilles.replaceChildren(...noms.map((nom) => {
+        const b = bouton(`🎙 ${nom}`, 'dicte', async () => {
+          const diag = boutonPour(nom);
+          if (!diag) { rechercher(nom); b.remove(); return; } // pas de bouton : recherche CIM-10, on choisit
+          resultat(b, await ajouter({ diag }));
+          setTimeout(() => { b.remove(); if (!pastilles.querySelector('.dicte')) effacer(); }, 1500);
+        });
+        b.title = 'Diagnostic dit pendant la dictée : clic pour l\'ajouter';
+        return b;
+      }), bouton('✕', 'outil', effacer));
+    }
+    const tic = setInterval(() => {
+      if (!racine.isConnected) return clearInterval(tic);
+      if (champ && commentaire() !== champ) effacer();
+      if (document.hidden || typeof GM_xmlhttpRequest !== 'function') return;
+      GM_xmlhttpRequest({ method: 'GET', url: 'http://127.0.0.1:8914/diagnostic', timeout: 1500, onload: (r) => {
+        let d;
+        try { d = JSON.parse(r.responseText); } catch (e) { return; }
+        if (!Array.isArray(d.diagnostics) || !Number.isFinite(d.id)) return;
+        if (!d.diagnostics.length) { if (montre) effacer(); return; } // expiré, ou nouvelle dictée sans diagnostic reconnu
+        if (d.id <= vu) return; // déjà proposé (même après rechargement de la page)
+        vu = montre = d.id;
+        sessionStorage.setItem('sr-diag-vu', String(vu));
+        champ = commentaire();
+        montrer(d.diagnostics.filter((x) => typeof x === 'string').slice(0, 5));
+      } });
+    }, 2000);
+
+    racine.append(panneau, pastilles, principal);
     document.body.appendChild(racine);
   }
 
