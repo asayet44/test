@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Diagnostics CIM-10 (bêta)
 // @namespace    saisie-rapide-diagnostics
-// @version      0.1
-// @description  Bulle 🏷 : propose les diagnostics d'après le Commentaire d'EXAM et les ajoute en un appui
+// @version      0.2
+// @description  Bulle 🏷 : ajoute le diagnostic de la ligne « Diagnostic : » de la dictée (ou d'après les mots-clés) ; copie la liste des diagnostics Somelog
 // @match        https://somenor.net/*
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/asayet44/test/main/pas/diagnostics.user.js
@@ -98,7 +98,8 @@
   /* ===== Ajout dans Somelog ===== */
   // Bouton de diagnostic (favoris EXAM) ; marqué une fois cliqué, pour ne pas le désélectionner au 2e appui
   function boutonFavori(diag) {
-    const tous = parTexte(diag);
+    // seulement les vrais boutons (cliquables) : pas la ligne du diagnostic déjà ajouté, qui porte le même texte
+    const tous = parTexte(diag).filter((e) => e.closest('[onclick], a, button'));
     return tous.find((e) => e.offsetWidth > 0) || tous[0] || null;
   }
   const dejaAjoute = (diag) => parTexte(diag).some((e) => e.dataset.srDiag);
@@ -138,6 +139,74 @@
     return 'aucun résultat';
   }
 
+  /* ===== Tous les diagnostics proposés par Somelog (boutons de la page EXAM, catégories repliées comprises) ===== */
+  // On part d'un bouton connu (ex. « Angine ») : tous les boutons qui appellent la même fonction au clic sont des diagnostics
+  function boutonsDiagnostic() {
+    const connu = DICTIONNAIRE.map((d) => boutonFavori(d.diag)).find(Boolean);
+    if (!connu) return [];
+    const c = cliquable(connu);
+    const fn = ((c.getAttribute('onclick') || '').match(/^\s*([\w$.]+)\s*\(/) || [])[1];
+    const tous = fn
+      ? [...document.querySelectorAll('[onclick]')].filter((e) => new RegExp(`^\\s*${fn.replace(/[.$]/g, '\\$&')}\\s*\\(`).test(e.getAttribute('onclick')))
+      : c.classList[0] ? [...document.getElementsByClassName(c.classList[0])] : [c];
+    return tous.filter((e) => !e.closest('[id^="sr-"]'));
+  }
+  const intitules = () => [...new Set(boutonsDiagnostic().map((e) => propre(e.textContent)).filter(Boolean))];
+
+  function copier(texte, message) {
+    const manuel = () => prompt('Copie ce texte :', texte);
+    if (!navigator.clipboard) return manuel();
+    navigator.clipboard.writeText(texte).then(() => alert(message)).catch(manuel);
+  }
+  function copierListe() {
+    const liste = intitules();
+    if (!liste.length) return alert('Aucun bouton de diagnostic trouvé : ouvre l\'onglet EXAM et réessaie.');
+    copier(`À la fin du texte, ajoute une ligne « Diagnostic : » suivie de l'intitulé exact choisi dans cette liste (plusieurs possibles, séparés par « ; »). Si aucun ne convient, écris le diagnostic le plus précis possible.\n\n${liste.join('\n')}`,
+      `${liste.length} diagnostics copiés, avec la consigne pour ta dictée : colle-les dans son prompt.`);
+  }
+
+  /* ===== Ligne « Diagnostic : … » écrite par la dictée ===== */
+  function diagnosticsDictes(texte) {
+    const m = texte.match(/^[ \t]*diagnostics?(?: retenus?)?[ \t]*:[ \t]*(.+)$/im);
+    return m ? m[1].split(/\s*[;,]\s*|\s+\+\s+/).map(propre).map((x) => x.replace(/\.$/, '')).filter(Boolean) : [];
+  }
+  console.assert(diagnosticsDictes('Examen…\nDiagnostic : Syndrôme grippal ; OMA.').join('|') === 'Syndrôme grippal|OMA');
+
+  // Intitulé dicté → bouton Somelog : identique (sans accents ni majuscules), sinon synonyme du dictionnaire,
+  // sinon un seul intitulé qui le contient ou qu'il contient
+  function boutonPour(nom) {
+    const liste = intitules();
+    const n = simple(nom);
+    const exact = liste.find((l) => simple(l) === n);
+    if (exact) return exact;
+    const syn = DICTIONNAIRE.find((d) => new RegExp(`(^|[^a-z])(${d.mots})`).test(n) && liste.includes(d.diag));
+    if (syn) return syn.diag;
+    const proches = liste.filter((l) => simple(l).length > 3 && (n.includes(simple(l)) || simple(l).includes(n)));
+    return proches.length === 1 ? proches[0] : null;
+  }
+
+  // Sans bouton correspondant : on tape le diagnostic dans la recherche CIM-10 et on laisse choisir
+  function rechercher(nom) {
+    const z = zoneRecherche();
+    if (!z) return false;
+    setValue(z.champ, nom);
+    cliquable(z.bouton).click();
+    z.champ.scrollIntoView({ block: 'center' });
+    return true;
+  }
+
+  // Ajoute les diagnostics de la ligne « Diagnostic : » ; chaque intitulé n'est traité qu'une fois par page
+  const traites = new Set();
+  async function appliquerDictee(signaler) {
+    const noms = diagnosticsDictes(commentaire()?.value || '').filter((x) => !traites.has(simple(x)));
+    for (const nom of noms) {
+      traites.add(simple(nom));
+      const diag = boutonPour(nom);
+      if (diag) signaler(await ajouter({ diag }), diag);
+      else signaler(rechercher(nom) ? 'recherche' : 'introuvable', nom);
+    }
+  }
+
   /* ===== Interface : bulle 🏷 ===== */
   const css = document.createElement('style');
   css.textContent = `
@@ -155,6 +224,7 @@
     #sr-diag .retire { background: #d64545; color: #fff; }
     #sr-diag .preuve { display: block; font-size: 11px; opacity: .7; }
     #sr-diag .vide { font-size: 13px; color: #667; padding: 4px 2px; }
+    #sr-diag .outil { background: transparent; color: #778; font-size: 12px; }
     #sr-diag .panneau { pointer-events: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
       width: min(80vw, 320px); max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; padding: 10px;
       border-radius: 14px; background: rgba(255,255,255,.97); box-shadow: 0 6px 20px rgba(0,0,0,.18); }
@@ -182,13 +252,21 @@
     panneau.className = 'panneau';
     panneau.hidden = true;
 
+    const outil = () => bouton('📋 Copier la liste des diagnostics Somelog', 'outil', copierListe);
     async function remplir() {
       await surOnglet('EXAM'); // le Commentaire et les diagnostics sont dans l'onglet EXAM
-      const props = proposer(commentaire()?.value || '');
+      const texte = commentaire()?.value || '';
+      // la ligne « Diagnostic : » de la dictée passe avant les mots-clés
+      const dictes = diagnosticsDictes(texte).map((nom) => ({ diag: boutonPour(nom), nom }));
+      const props = dictes.length
+        ? dictes.filter((d) => d.diag).map((d) => ({ diag: d.diag, preuve: `Diagnostic : ${d.nom}` }))
+        : proposer(texte);
+      const sansBouton = dictes.filter((d) => !d.diag).map((d) =>
+        bouton(`🔍 ${d.nom}`, '', () => rechercher(d.nom)));
       if (!props.length) {
-        panneau.replaceChildren(Object.assign(document.createElement('div'), {
-          className: 'vide', textContent: 'Aucun diagnostic reconnu dans le Commentaire d\'EXAM.',
-        }));
+        panneau.replaceChildren(...sansBouton, Object.assign(document.createElement('div'), {
+          className: 'vide', textContent: sansBouton.length ? 'Pas de bouton Somelog pour ce diagnostic : touche-le pour lancer la recherche CIM-10.' : 'Aucun diagnostic reconnu dans le Commentaire d\'EXAM.',
+        }), outil());
         return;
       }
       const boutons = props.map((d) => {
@@ -200,7 +278,7 @@
         for (const [i, d] of props.entries()) resultat(boutons[i], await ajouter(d));
         tout.classList.add('fait');
       });
-      panneau.replaceChildren(tout, ...boutons);
+      panneau.replaceChildren(tout, ...boutons, ...sansBouton, outil());
     }
 
     const principal = bouton('🏷', 'principal', () => {
@@ -209,6 +287,20 @@
       if (!panneau.hidden) remplir();
     });
     principal.setAttribute('aria-label', 'Diagnostics CIM-10');
+
+    // Texte de dictée collé dans le Commentaire : la ligne « Diagnostic : » est appliquée toute seule
+    const signaler = (etat, nom) => {
+      const ok = etat === 'ok' || etat === 'déjà ajouté';
+      principal.classList.add(ok ? 'fait' : 'retire');
+      principal.title = `${nom} : ${ok ? 'ajouté' : etat === 'recherche' ? 'pas de bouton, recherche CIM-10 lancée' : etat}`;
+      setTimeout(() => principal.classList.remove('fait', 'retire'), 2000);
+    };
+    let attente;
+    document.addEventListener('input', (e) => {
+      if (e.target !== commentaire()) return;
+      clearTimeout(attente);
+      attente = setTimeout(() => appliquerDictee(signaler), 800); // le collage est fini
+    }, true);
     document.addEventListener('pointerdown', (e) => {
       if (e.isTrusted && racine.isConnected && !racine.contains(e.target)) { panneau.hidden = true; principal.classList.remove('ouvert'); }
     }, true);
