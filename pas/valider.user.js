@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.5
+// @version      1.6
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -285,7 +285,14 @@
   const totalPAS = () => nombre((zoneCompta()?.textContent.match(/Total\s*:\s*([\d.,]+)/) || [])[1]);
 
   /* ===== Le bouton ✔ ===== */
-  async function valider(b) {
+  // prep = envoi automatique depuis Stellair : Hospitalisation NON + cotation, sans règlement ni validation
+  let enCours = false;
+  async function valider(b, prep = false) {
+    if (enCours) return false;
+    enCours = true;
+    try { return await deroule(b, prep); } finally { enCours = false; } // jamais bloqué après une erreur
+  }
+  async function deroule(b, prep) {
     const r = lire();
     const etapes = [];
     b.classList.add('encours');
@@ -293,7 +300,7 @@
       b.classList.remove('encours');
       b.classList.add(ok ? 'fait' : 'retire');
       setTimeout(() => b.classList.remove('fait', 'retire'), 1500);
-      if (!ok) alert(`Validation interrompue : ${raison}\n\nFait avant l'arrêt : ${etapes.join(', ') || 'rien'}`);
+      if (!ok) alert(`${prep ? 'Envoi depuis Stellair' : 'Validation'} interrompu${prep ? '' : 'e'} : ${raison}\n\nFait avant l'arrêt : ${etapes.join(', ') || 'rien'}`);
       return ok;
     };
 
@@ -360,6 +367,8 @@
         await attendreStable(800, 3000);
       }
     }
+
+    if (prep) { b.title = `Préparé depuis Stellair : ${etapes.join(', ')}`; return fin(true); }
 
     // Règlement : d'après la FSE (montants + moyen de paiement choisi dans Stellair), sinon le réglage fixe
     let reglement = r.reglement;
@@ -506,6 +515,24 @@
     const reg = { '70cb': '70 %+CB', tp: 'TP', cb: 'CB', aucun: '' }[r.reglement];
     return `✔ ${cot}${reg ? ' · ' + reg : ''}${r.valider ? '' : ' (sans valider)'}`;
   }
+
+  /* ===== Envoi automatique depuis Stellair =====
+     Dès que le paiement est validé dans Stellair (script « Stellair FSE sans CB » 1.1), la fiche Somelog ouverte
+     reçoit Hospitalisation NON + la cotation de la FSE. Le règlement et ✔ restent pour le bouton. */
+  const CLE_PREP = 'sr-prep-fait';
+  const PREP_RECENTE_MS = 10 * 60 * 1000; // une FSE plus ancienne n'est pas reportée sur la fiche qu'on vient d'ouvrir
+  setInterval(() => {
+    if (enCours || !lire().stellair) return;
+    let pont;
+    try { pont = JSON.parse(localStorage.getItem('sr-derniere-fse')); } catch { return; }
+    const pret = pont?.fse?.pret;
+    if (!pret || Date.now() - pret > PREP_RECENTE_MS) return;
+    try { if (localStorage.getItem(CLE_PREP) === String(pret)) return; } catch { return; }
+    const b = document.querySelector('#sr-valider .go');
+    if (!b || !tuile('CB')) return; // pas de fiche de consultation ouverte
+    try { localStorage.setItem(CLE_PREP, String(pret)); } catch { /* stockage bloqué */ }
+    valider(b, true);
+  }, 2000);
 
   function creer() {
     document.head.appendChild(css);

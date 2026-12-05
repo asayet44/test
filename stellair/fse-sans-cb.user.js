@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Stellair FSE sans CB (bêta)
 // @namespace    saisie-rapide-sans-cb
-// @version      1.0
-// @description  Démarre tout seul à l'insertion de la carte Vitale (bouton ⚡ Auto), ALD auto, attend la cotation saisie à la main, puis pages suivantes et sécurisation ; affiche le reste à payer à saisir sur le SumUp
+// @version      1.1
+// @description  ▶ FSE, ▶ À partir d'ici ou ✋ Manuel ; ALD auto, motif du tiers payant (C2S, ALD, EXO, AT…), bouton de validation du paiement ; transmet cotation et règlement à Somelog
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -36,10 +36,6 @@
   const CLE_FLUX = 'stellair-sc-flux';
   const CLE_CB = 'stellair-sc-cb';
   const CLE_RESUME = 'stellair-sc-resume';
-  const CLE_REDUIT = 'stellair-sc-reduit';
-  const CLE_AUTO = 'stellair-sc-auto';
-  const AUTO_DELAI_MS = 1500; // délai avant le départ automatique, pendant lequel on peut annuler
-  const AUTO_REARME_MS = 2000; // la page de la carte doit avoir disparu pendant ce temps avant d'accepter une nouvelle carte
 
   const norm = (s) => (s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const visible = (el) => el.getClientRects().length > 0;
@@ -109,7 +105,6 @@
   }
   function montrerMiroir() {
     miroir = true;
-    reduit = false; // sans l'enregistrer : on rouvre le panneau le temps du blocage
     rafraichirMiroir(true);
   }
 
@@ -203,13 +198,27 @@
   }
   console.assert(lireRecap('Facturation - Tiers payant AMO\nTotal facture\n30.00 €\nPart AMO\n21.00 €').amo === '21,00 €');
 
+  // Motif du tiers payant intégral : pastille à côté du nom du patient (« C2S », « ALD », « EXO », « AT »…)
+  const MOTIFS = /^(ALD|C2S|CSS|EXO|AT|MP|AME|CMU|ACS|PUMA|MAT|MATERNIT[EÉ]|INVALIDIT[EÉ]|PENSION)$/i;
+  let motifActuel = '';
+  function lireMotifs() {
+    const vus = [...document.querySelectorAll('body *')].filter((e) => e.children.length === 0 && !e.closest('#sfc-panneau')
+      && MOTIFS.test(norm(e.textContent)) && visible(e)
+      // dans l'en-tête du patient (nom + âge + date de naissance), pas une case « ALD » d'un formulaire
+      && /\(\d\d\/\d\d\/\d{4}\)/.test(e.parentElement?.parentElement?.textContent || '')
+      && !e.closest('label'));
+    return [...new Set(vus.map((e) => norm(e.textContent).toUpperCase()))].join('+');
+  }
+
   let surRecap = false;
   // Texte de la page de cotation (actes G, SNP, VG…), relu par le script PAS pour reprendre la même cotation
   let texteCotation = '';
   function surveillerRecap() {
+    const motif = lireMotifs();
+    if (motif && motif !== motifActuel) { motifActuel = motif; if (resume.t || flux) noter({ motif }); }
     if (totalActes() > 0) texteCotation = document.body.innerText.slice(0, 8000);
     const m = montantPatient(document.body.innerText);
-    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), t: Date.now(), texteCotation, texteRecap: document.body.innerText.slice(0, 8000) }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
+    if (m !== null && !surRecap) { noter({ ...lireRecap(document.body.innerText), motif: motifActuel, t: Date.now(), texteCotation, texteRecap: document.body.innerText.slice(0, 8000) }, !flux); fixerCb(m); } // une seule capture par passage, pour ne pas faire réapparaître un montant déjà effacé
     surRecap = m !== null;
   }
 
@@ -232,7 +241,7 @@
   const ETAPES = [
     {
       nom: 'carte',
-      detecte: () => present('Lire la carte Vitale'),
+      detecte: () => present('Lire la carte Vitale') && !resume.validee, // jamais après la sécurisation
       action: async () => cliquer(cliquable(chercher('Lire la carte Vitale')[0])),
     },
     {
@@ -303,6 +312,7 @@
         if (!valider) stop('Page Sécurisation : bouton de validation non reconnu, valide à la main');
         if (valider !== true) cliquer(cliquable(valider));
         noter({ validee: true });
+        for (const n of ['carte', 'fse']) if (!flux.faits.includes(n)) flux.faits.push(n); // Stellair revient parfois à l'accueil : pas de relecture
       },
     },
     {
@@ -319,6 +329,7 @@
         const ok = plusBas(chercher('OK'));
         if (!ok) stop('Bouton OK introuvable');
         cliquer(cliquable(ok));
+        noter({ pret: Date.now() }); // Somelog : Hospitalisation NON + cotation
         terminer('FSE validée ✔, rien à payer');
       },
     },
@@ -330,7 +341,7 @@
         const mode = MODES[flux.choix];
         if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
         cliquer(cliquable(plusBas(chercher('Enregistrer'))));
-        noter({ reglement: `Règlement ${mode.nom} enregistré dans Stellair`, paiement: mode.nom });
+        noter({ reglement: `Règlement ${mode.nom} enregistré dans Stellair`, paiement: mode.nom, pret: Date.now() });
         // CB : le montant reste affiché dans le panneau, à saisir sur le SumUp. Autre mode : plus rien à encaisser.
         if (mode.sumup) terminer(`FSE validée ✔, saisis ${eur(cb)} sur le SumUp`);
         else { terminer(`FSE validée ✔, règlement ${mode.nom} enregistré`); fixerCb(0); }
@@ -348,7 +359,9 @@
   };
 
   // Clic du médecin sur un mode : on reprend le déroulé depuis la fenêtre « Feuille de soins terminée ».
+  const TOUTES_SAUF_FIN = ['carte', 'fse', 'prise en charge', 'parcours', 'actes', 'mutuelle', 'récapitulatif'];
   function choisirMode(choix) {
+    if (!flux) flux = { manuel: true, debut: Date.now(), faits: [...TOUTES_SAUF_FIN, 'fin'] };
     flux.attente = false;
     flux.pause = false;
     flux.choix = choix;
@@ -357,7 +370,7 @@
     try {
       if (choix === 'plus tard') {
         cliquer(cliquable(plusBas(chercher('OK')) || stop('Bouton OK introuvable')));
-        noter({ reglement: 'Règlement à saisir plus tard' });
+        noter({ reglement: 'Règlement à saisir plus tard', pret: Date.now() });
         return terminer('FSE validée ✔, règlement plus tard');
       }
       cliquer(cliquable(plusBas(chercher(/^Ajouter un règlement/)) || stop('« Ajouter un règlement » introuvable')));
@@ -378,6 +391,16 @@
       if (visible(liste) && /^(Carte bancaire|Esp[eè]ces|Ch[eè]que|Virement)/i.test(choisi)) return noter({ paiement: choisi });
     }
   }, true);
+
+  const pagePaiement = () => present(/^Reste à payer patient/) && present('Enregistrer');
+  function validerPaiement() {
+    const liste = [...document.querySelectorAll('select')].find((l) => visible(l) && /^(Carte bancaire|Esp[eè]ces|Ch[eè]que|Virement)/i.test(norm(l.selectedOptions[0]?.textContent)));
+    const paiement = liste ? norm(liste.selectedOptions[0].textContent) : 'Carte bancaire';
+    cliquer(cliquable(plusBas(chercher('Enregistrer'))), true);
+    noter({ reglement: `Règlement ${paiement} enregistré dans Stellair`, paiement, pret: Date.now() });
+    if (!/^Carte bancaire/i.test(paiement)) fixerCb(0);
+    terminer(`FSE validée ✔, règlement ${paiement} enregistré`);
+  }
 
   function choisirType(re) {
     for (const liste of document.querySelectorAll('select')) {
@@ -416,17 +439,19 @@
     afficher('FSE : reprise à la page affichée…');
   }
 
-  function demarrer(ici = false) {
-    flux = { debut: Date.now(), faits: [] };
+  function demarrer(ici = false, manuel = false) {
+    flux = { debut: Date.now(), faits: manuel ? [...TOUTES_SAUF_FIN] : [], manuel };
+    motifActuel = lireMotifs();
     miroir = false;
     activite = Date.now();
     noter({}, true);
     texteCotation = ''; // pas de reprise de la cotation du patient précédent
     fixerCb(0); // le montant de la FSE précédente n'a plus lieu d'être
-    if (ici) sauterPages();
+    // ▶ FSE lancé ailleurs que sur l'accueil : pas de lecture de carte (Stellair y revient parfois en fin de FSE)
+    if (ici || !present('Lire la carte Vitale')) sauterPages();
     lignesJournal = [];
     sauver();
-    afficher('FSE : en cours…');
+    afficher(manuel ? '✋ Manuel : fais la FSE, le script prend la main au paiement' : 'FSE : en cours…');
   }
 
   function terminer(message) {
@@ -436,53 +461,21 @@
     afficher(message);
   }
 
-  // ---------- démarrage automatique à l'insertion de la carte ----------
-  // Stellair lit la carte tout seul et ouvre soit le choix du bénéficiaire, soit la page « Feuille de soins électronique ».
-  // On part dès que l'une de ces pages apparaît, une seule fois par carte : il faut avoir quitté cette page (≥ 2 s) pour être de nouveau prêt.
-  let auto = true;
-  try { auto = localStorage.getItem(CLE_AUTO) !== '0'; } catch (e) { /* rien */ }
-  function reglerAuto(oui) {
-    auto = oui;
-    departAuto = 0;
-    try { localStorage.setItem(CLE_AUTO, oui ? '1' : '0'); } catch (e) { /* stockage bloqué */ }
-    dessiner();
-  }
-  function pageCarteLue() {
-    return present('Feuille de soins électronique') && present('Créer');
-  }
-  let armee = false, departAuto = 0, horsPageDepuis = 0; // armée = false au chargement : recharger la page ne relance rien
-  function surveillerAuto() {
-    if (!pageCarteLue()) {
-      if (!horsPageDepuis) horsPageDepuis = Date.now();
-      if (Date.now() - horsPageDepuis >= AUTO_REARME_MS) armee = true;
-      if (departAuto) { departAuto = 0; dessiner(); } // la page a disparu pendant le délai
-      return;
-    }
-    horsPageDepuis = 0;
-    if (!armee || !auto) return;
-    if (!departAuto) { departAuto = Date.now(); afficher('⚡ Carte lue : départ automatique…'); return; }
-    if (Date.now() - departAuto < AUTO_DELAI_MS) return;
-    armee = false;
-    departAuto = 0;
-    demarrer(true);
-  }
-  function annulerAuto() {
-    armee = false; // pas de nouvel essai sur cette page
-    departAuto = 0;
-    afficher('Départ automatique annulé');
-  }
-
   let occupe = false;
+  let dernierPaiement = false;
   setInterval(async () => {
     if (!panneau.isConnected) document.body.appendChild(panneau);
     surveillerRecap();
-    if (!flux) surveillerAuto();
+    // le bouton « Valider le paiement » apparaît dès que la page Reste à payer s'affiche
+    const paiementAffiche = pagePaiement() || (!flux && cb > 0 && finVisible());
+    if (paiementAffiche !== dernierPaiement) { dernierPaiement = paiementAffiche; dessiner(); }
+    // (départ automatique à l'insertion de la carte retiré : on lance avec ▶ FSE, ▶ Ici ou ✋ Manuel)
     if (miroir && Date.now() - dernierMiroir > 1500) rafraichirMiroir();
     if (!flux || occupe || flux.pause) return;
-    if (!flux.attente && Date.now() - flux.debut > DUREE_MAX_MS) return terminer(resume.validee ? 'FSE validée ✔ (fin à faire à la main)' : 'Temps dépassé, arrêt');
+    if (!flux.attente && !flux.manuel && Date.now() - flux.debut > DUREE_MAX_MS) return terminer(resume.validee ? 'FSE validée ✔ (fin à faire à la main)' : 'Temps dépassé, arrêt');
     const etape = ETAPES.find((e) => !flux.faits.includes(e.nom) && e.detecte());
     if (!etape) {
-      if (!miroir && !flux.attente && Date.now() - activite > STUCK_MS) montrerMiroir();
+      if (!miroir && !flux.attente && !flux.manuel && Date.now() - activite > STUCK_MS) montrerMiroir(); // en manuel, c'est toi qui cliques
       return;
     }
     miroir = false;
@@ -506,26 +499,6 @@
   // ---------- panneau ----------
   const panneau = document.createElement('div');
 
-  // Panneau détaché dans une petite fenêtre toujours au premier plan (Document Picture-in-Picture, Firefox 151+).
-  let pip = null;
-  async function detacher() {
-    try {
-      pip = await window.documentPictureInPicture.requestWindow({ width: 200, height: 520 });
-    } catch (e) {
-      return afficher('⚠ Détachement impossible : ' + e.message);
-    }
-    pip.document.title = 'Stellair';
-    pip.document.body.style.margin = '0';
-    Object.assign(panneau.style, { position: 'static', width: 'auto', maxHeight: '100vh' });
-    pip.document.body.append(panneau);
-    pip.addEventListener('pagehide', () => {
-      pip = null;
-      Object.assign(panneau.style, { position: 'fixed', width: '130px', maxHeight: '60vh' });
-      document.body.append(panneau);
-      dessiner();
-    });
-    dessiner();
-  }
   panneau.id = 'sfc-panneau';
   Object.assign(panneau.style, {
     position: 'fixed', right: '8px', top: '35%', zIndex: 99999, width: '130px',
@@ -536,13 +509,6 @@
   let message = '';
   function afficher(m) { message = m; dessiner(); }
 
-  let reduit = false;
-  try { reduit = localStorage.getItem(CLE_REDUIT) === '1'; } catch (e) { /* rien */ }
-  function reduire(oui) {
-    reduit = oui;
-    try { localStorage.setItem(CLE_REDUIT, oui ? '1' : '0'); } catch (e) { /* stockage bloqué */ }
-    dessiner();
-  }
   const bouton = (texte, style, action) => {
     const b = document.createElement('button');
     b.textContent = texte;
@@ -553,53 +519,38 @@
 
   function dessiner() {
     panneau.replaceChildren();
-    const attente = flux && flux.attente;
-    panneau.style.width = reduit && !attente || pip ? 'auto' : '130px';
-    // Réduit : une pastille (avec le montant SumUp s'il y en a un), sauf quand un choix de paiement est demandé.
-    if (reduit && !attente) {
-      panneau.append(bouton(cb > 0 ? `💳 ${eur(cb)}` : flux ? (flux.pause ? '⏸ FSE' : '⏳ FSE') : '◀ FSE',
-        'padding:6px;border:0;border-radius:8px;background:#4287d0;color:#fff;font-weight:bold;cursor:pointer', () => reduire(false)));
-      return;
-    }
-    if (attente) {
+    panneau.style.width = '130px';
+    const style = (fond, texte = '#fff', plus = '') => `padding:8px;border:0;border-radius:8px;background:${fond};color:${texte};font-weight:bold;cursor:pointer;${plus}`;
+    // Fin de FSE avec un reste à payer : choix du mode (aussi en manuel, ou si la fenêtre s'affiche sans déroulé)
+    if ((flux && flux.attente) || (!flux && cb > 0 && finVisible())) {
       const q = document.createElement('div');
       q.textContent = `Paiement ${eur(cb)} :`;
       q.style.cssText = 'font-weight:bold;color:#333';
       panneau.append(q);
-      for (const [cle, m] of Object.entries(MODES)) {
-        panneau.append(bouton(m.bouton, `padding:8px;border:0;border-radius:8px;color:#fff;font-weight:bold;cursor:pointer;background:${m.sumup ? '#2a9d5c' : '#4287d0'}`,
-          () => choisirMode(cle)));
-      }
-      panneau.append(bouton('Plus tard', 'padding:4px;border:1px solid #999;border-radius:8px;background:#fff;color:#333;cursor:pointer',
-        () => choisirMode('plus tard')));
+      for (const [cle, m] of Object.entries(MODES)) panneau.append(bouton(m.bouton, style(m.sumup ? '#2a9d5c' : '#4287d0'), () => choisirMode(cle)));
+      panneau.append(bouton('Plus tard', 'padding:4px;border:1px solid #999;border-radius:8px;background:#fff;color:#333;cursor:pointer', () => choisirMode('plus tard')));
     }
-    const lancer = bouton('▶ FSE', 'padding:10px;border:0;border-radius:8px;background:#4287d0;color:#fff;font-weight:bold;cursor:pointer;opacity:' + (flux ? 0.5 : 1), () => demarrer(false));
-    lancer.disabled = !!flux;
-    const ici = bouton('▶ Ici', 'padding:5px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-weight:bold;cursor:pointer;opacity:' + (flux ? 0.5 : 1), () => demarrer(true));
-    ici.disabled = !!flux;
-    ici.title = 'Démarre à la page affichée, sans relire la carte Vitale';
-    panneau.append(lancer, ici);
-    if (departAuto) {
-      panneau.append(bouton('✖ Annuler le départ', 'padding:8px;border:0;border-radius:8px;background:#c33;color:#fff;font-weight:bold;cursor:pointer', annulerAuto));
-    }
-    panneau.append(bouton(auto ? '⚡ Auto : ON' : '⚡ Auto : OFF',
-      `padding:3px;border:1px solid #4287d0;border-radius:8px;font-size:11px;font-weight:bold;cursor:pointer;background:${auto ? '#4287d0' : '#fff'};color:${auto ? '#fff' : '#4287d0'}`,
-      () => reglerAuto(!auto)));
-    if (flux) {
+    // Page « Reste à payer patient » : toujours un bouton pour enregistrer le mode choisi
+    if (pagePaiement() && !(flux && !flux.manuel && flux.choix)) panneau.append(bouton('✔ Valider le paiement', style('#2a9d5c'), validerPaiement));
+    if (!flux) {
+      const lancer = bouton('▶ FSE', style('#4287d0', '#fff', 'padding:10px'), () => demarrer(false));
+      const ici = bouton('▶ À partir d\'ici', 'padding:6px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-weight:bold;cursor:pointer', () => demarrer(true));
+      ici.title = 'Démarre à la page affichée, sans relire la carte Vitale';
+      const manuel = bouton('✋ Manuel', 'padding:6px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-weight:bold;cursor:pointer', () => demarrer(true, true));
+      manuel.title = 'Tu fais la FSE toi-même ; le script reprend la main au paiement et transmet tout à Somelog';
+      panneau.append(lancer, ici, manuel);
+    } else {
       panneau.append(flux.pause
-        ? bouton('⏵ Reprendre', 'padding:8px;border:0;border-radius:8px;background:#2a9d5c;color:#fff;font-weight:bold;cursor:pointer', reprendre)
-        : bouton('⏸ Pause', 'padding:8px;border:0;border-radius:8px;background:#e08a00;color:#fff;font-weight:bold;cursor:pointer', mettreEnPause));
+        ? bouton('⏵ Reprendre', style('#2a9d5c'), reprendre)
+        : bouton('⏸ Pause', style('#e08a00'), mettreEnPause));
+      panneau.append(bouton('■ Stop', 'padding:4px;border:1px solid #c33;border-radius:8px;background:#fff;color:#c33;cursor:pointer', () => terminer('Arrêté')));
     }
     if (cb > 0) {
-      // Le montant à taper sur le SumUp, visible dès le récapitulatif.
       const sumup = document.createElement('div');
       sumup.textContent = `💳 SumUp : ${eur(cb)}`;
-      sumup.style.cssText = 'padding:8px;border-radius:8px;background:#2a9d5c;color:#fff;font-weight:bold;text-align:center';
+      sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:bold;text-align:center;font-size:13px';
       panneau.append(sumup);
-      if (!flux) panneau.append(bouton('Effacer', 'padding:2px;border:0;background:none;color:#666;font-size:11px;cursor:pointer', () => fixerCb(0)));
     }
-    panneau.append(bouton(miroir ? '🖱 Masquer' : '🖱 Page', 'padding:2px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-size:11px;cursor:pointer',
-      () => { if (miroir) { miroir = false; dessiner(); } else montrerMiroir(); }));
     if (miroir) {
       const tete = document.createElement('div');
       tete.textContent = listeMiroir.length ? 'Boutons de la page :' : 'Aucun bouton visible';
@@ -608,29 +559,15 @@
       listeMiroir.forEach((c, i) => panneau.append(bouton((c.perso ? '👤 ' : '') + c.t,
         'padding:5px;border:1px solid #4287d0;border-radius:8px;background:#eef5fd;color:#1a4f8a;font-size:12px;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
         () => { cliquer(cliquable(listeMiroir[i].el), true); setTimeout(() => rafraichirMiroir(true), 600); })));
+      panneau.append(bouton('Masquer', 'padding:2px;border:0;background:none;color:#4287d0;font-size:11px;cursor:pointer', () => { miroir = false; dessiner(); }));
     }
-    if (!pip && window.documentPictureInPicture) {
-      const d = document.createElement('button');
-      d.textContent = '📌 Détacher';
-      d.title = 'Ouvrir le panneau dans une petite fenêtre au-dessus de tout';
-      d.style.cssText = 'padding:2px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-size:11px;cursor:pointer';
-      d.onclick = detacher;
-      panneau.append(d);
-    }
-    if (flux) {
-      const arret = document.createElement('button');
-      arret.textContent = '■ Stop';
-      arret.style.cssText = 'padding:4px;border:1px solid #c33;border-radius:8px;background:#fff;color:#c33;cursor:pointer';
-      arret.onclick = () => terminer('Arrêté');
-      panneau.append(arret);
-    }
-    panneau.append(bouton('▶ Réduire', 'padding:2px;border:0;background:none;color:#4287d0;font-size:11px;cursor:pointer', () => reduire(true)));
     if (resume.total) {
       const r = document.createElement('div');
       r.style.cssText = 'font-size:11px;color:#333;border-top:1px solid #ddd;padding-top:4px;white-space:pre-line';
-      r.textContent = ['Dernière FSE :', resume.ald && 'ALD', resume.mode, resume.actes?.length && `Cotation : ${libelleActes(resume.actes)}`,
+      r.textContent = ['Dernière FSE :', resume.motif, resume.ald && !/ALD/.test(resume.motif || '') && 'ALD', resume.mode,
+        resume.actes?.length && `Cotation : ${libelleActes(resume.actes)}`,
         `Total ${resume.total} (AMO ${resume.amo}, AMC ${resume.amc})`, `Patient ${resume.patient}`,
-        resume.validee ? '✔ validée' : 'non validée par le script', resume.reglement].filter(Boolean).join('\n');
+        resume.reglement, resume.pret && '→ envoyée à Somelog'].filter(Boolean).join('\n');
       panneau.append(r);
     }
     if (lignesJournal.length) panneau.append(blocJournal());
