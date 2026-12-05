@@ -20,7 +20,7 @@
   if (location.hostname === 'somenor.net') {
     // innerText sépare les blocs (nom / âge) ; textContent les colle (« SeryalF 26a »), d'où le \s* de la regex.
     const texte = (el) => (el.innerText || el.textContent || '').normalize('NFC').replace(/[↑↓]/g, ' ').replace(/\s+/g, ' ').trim();
-    // En-tête : « SABOUH Seryal » puis « F 26a 9m (01/01/2000) » ; on garde le plus petit bloc qui contient les deux.
+    // En-tête : « NOM Prénom » puis « F 26a 9m (01/01/2000) » ; on garde le plus petit bloc qui contient les deux.
     const RE_ENTETE = /^(.*?[A-Za-zÀ-ÿ].*?)\s*[FM]\s+\d+\s*[amj]\b.*?\((\d\d\/\d\d\/\d{4})\)/;
     let dernier = '', ecrit = 0;
     setInterval(() => {
