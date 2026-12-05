@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.4
+// @version      1.5
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -32,7 +32,7 @@
 
   /* ===== Outils ===== */
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  const propre = (t) => (t || '').replace(/\s+/g, ' ').trim();
+  const propre = (t) => (t || '').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
   const parTexte = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
     (e) => texteDirect(e) === t && !e.closest('[id^="sr-"], .cssALPAllergieTD') // pas nos boutons, ni courriers/biologie
@@ -110,8 +110,8 @@
       .filter((e) => !e.closest('select'))
       .map((e) => {
         const t = texteDirect(e);
-        const avecPrix = (t.match(/^(.+?) \{[\d.,]+\}$/) || [])[1];
-        return { el: e, code: avecPrix ? cle(avecPrix) : codes.has(t) ? t : null };
+        const avecPrix = (t.match(/^(.+?)\s*\{[\d.,\s]*\}$/) || [])[1]; // « MEG {5} », « MEG {} »
+        return { el: e, code: avecPrix ? cle(avecPrix) : codes.has(cle(t)) ? cle(t) : null };
       })
       .filter((x) => x.code);
   };
@@ -367,7 +367,11 @@
     if (fse) {
       const t = totalPAS();
       if (!egal(t, fse.total)) {
+        // ce que le script voit sous les menus, pour comprendre un écart
+        const vus = [...(zoneCompta()?.querySelectorAll('*') || [])].filter((e) => !e.closest('select'))
+          .map(texteDirect).filter((x) => x && x.length < 25 && !/^(NGAP|CCAM|LOCAL|TP|CB|ESP|CHQ|VIR|DÛ|70%|Total.*|Comptabilité|Remise|Hospitalisation|OUI|NON|Stellair)$/.test(x));
         return fin(false, `total PAS ${isNaN(t) ? 'illisible' : t.toFixed(2)} ≠ total FSE Stellair ${fse.total.toFixed(2)} : vérifie la cotation`
+          + `\n(lignes reconnues : ${dejaCotees().join(', ') || 'aucune'} ; textes vus : ${vus.join(' | ')})`
           + (manquants.length ? ` (modificateur non trouvé dans PAS : ${manquants.join(', ')} — ajoute-le à la main puis réappuie sur ✔)` : ''));
       }
       reglement = reglementPour(fse);
