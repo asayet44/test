@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chrono consultation (mesure)
 // @namespace    saisie-rapide-chrono
-// @version      0.1
+// @version      0.2
 // @description  Journal horodaté des étapes d'une consultation (Somelog + Stellair) et bouton 😤 ; résumé et export CSV. Données sur l'appareil seulement, sans identité patient.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
@@ -63,6 +63,7 @@
   let longueurs = new WeakMap();
   let ongletCourant = '';
   let clics = 0;
+  const saisie = { debut: 0 };
   function suivreSomelog() {
     const fiche = [...document.querySelectorAll('textarea')].some((t) => (t.placeholder || '').startsWith('Commentaire'));
     if (!fiche) return;
@@ -72,8 +73,15 @@
     const cle = empreinte(propre(entete));
     if (entete && cle !== enteteVu) {
       enteteVu = cle;
-      const cons = `${new Date().toISOString().slice(5, 16).replace('T', ' ')}-${cle}`;
+      const enCours = GM_getValue('chrono-cons', '');
+      const depuis = Date.now() - (GM_getValue('chrono-cons-t', 0) || 0);
+      // fiche du même patient rouverte dans les 30 min (rechargement après Stellair…) : même consultation
+      if (enCours.endsWith('-' + cle) && depuis < 30 * 60000) return;
+      const d = new Date();
+      const hh = (n) => String(n).padStart(2, '0');
+      const cons = `${hh(d.getDate())}/${hh(d.getMonth() + 1)} ${hh(d.getHours())}:${hh(d.getMinutes())}-${cle}`; // heure locale
       GM_setValue('chrono-cons', cons);
+      GM_setValue('chrono-cons-t', Date.now());
       clics = 0;
       noter('fiche ouverte');
     }
@@ -93,6 +101,14 @@
         noter('onglet', t);
       }
       if (t === 'Stellair') noter('lien Stellair');
+      // validation : bouton « ✔ Valider le dossier » du script, ou ✔ (dernière icône) de la barre fixe du bas
+      if (e.target.closest('#sr-valider .go')) noterUneFois('validation demandée', 'bouton du script');
+      else {
+        const r = e.target.getBoundingClientRect();
+        if (r.top > window.innerHeight - 140 && r.left > window.innerWidth * 0.5 && r.width < 160 && !e.target.closest('[id^="sr-"]')) {
+          noterUneFois('validation demandée', 'barre du bas');
+        }
+      }
       // le compteur de clics est noté par paquets de 10 pour ne pas grossir le journal
       if (clics % 10 === 0) noter('clics', clics);
     }, true);
@@ -105,6 +121,17 @@
       const onglet = ongletCourant || 'EXAM';
       noterUneFois(`1re saisie ${onglet}`);
       if (c.value.length - avant >= 80) noter(`texte collé ${onglet}`, `${c.value.length - avant} car.`);
+      // la dictée arrive souvent mot à mot : on note la fin de la saisie (20 s de calme) avec sa durée et sa longueur
+      if (!saisie.debut || saisie.onglet !== onglet) Object.assign(saisie, { debut: Date.now(), onglet, longueur0: avant });
+      clearTimeout(saisie.minuteur);
+      saisie.minuteur = setTimeout(() => {
+        noter(`fin de saisie ${saisie.onglet}`, `${Math.round((Date.now() - 20000 - saisie.debut) / 1000)} s, +${c.value.length - saisie.longueur0} car.`);
+        saisie.debut = 0;
+      }, 20000);
+    }, true);
+    document.addEventListener('paste', (e) => {
+      const c = e.target;
+      if (c instanceof HTMLTextAreaElement && (c.placeholder || '').startsWith('Commentaire')) noter(`collage ${ongletCourant || 'EXAM'}`);
     }, true);
     // remplissage automatique depuis Stellair (script Valider)
     const lirePrep = () => { try { return localStorage.getItem('sr-prep-fait'); } catch (e) { return null; } };
@@ -147,10 +174,11 @@
       if (!parCons.has(e.cons)) parCons.set(e.cons, []);
       parCons.get(e.cons).push(e);
     }
-    return [...parCons.entries()].map(([cons, ev]) => {
+    const liste = [...parCons.entries()].map(([cons, ev]) => {
       const premier = (re) => ev.find((e) => re.test(e.type))?.t;
       const debut = ev[0].t;
       const fin = premier(/^validation demandée$/);
+      const dictee = ev.filter((e) => /^fin de saisie EXAM$/.test(e.type)).map((e) => Number((e.detail.match(/^(\d+) s/) || [])[1]) * 1000);
       const stellairDebut = premier(/^Stellair :/);
       const paiement = premier(/^Stellair : (paiement|FSE terminée)$/);
       return {
@@ -163,8 +191,12 @@
         onglets: ev.filter((e) => e.type === 'onglet').length,
         clics: Math.max(0, ...ev.filter((e) => e.type === 'clics').map((e) => Number(e.detail))),
         agace: ev.filter((e) => e.type === '😤').length,
+        saisieExam: dictee.length ? dictee.reduce((a, b) => a + b, 0) : null,
       };
-    });
+    }).sort((a, b) => a.debut - b.debut);
+    // temps jusqu'à l'ouverture de la fiche suivante (le « cycle » d'une consultation, même sans validation notée)
+    liste.forEach((c, n) => { const suivante = liste[n + 1]; c.cycle = suivante && suivante.debut - c.debut < 3 * 3600e3 ? suivante.debut - c.debut : null; });
+    return liste;
   }
   const mediane = (xs) => {
     const v = xs.filter((x) => x != null).sort((a, b) => a - b);
@@ -187,8 +219,8 @@
     const jour = new Date().toISOString().slice(0, 10);
     telecharger(`chrono-journal-${jour}.csv`, csv([['heure', 'site', 'consultation', 'étape', 'détail'],
       ...j.map((e) => [new Date(e.t).toLocaleString('fr-FR'), e.site, e.cons, e.type, e.detail])]));
-    telecharger(`chrono-consultations-${jour}.csv`, csv([['consultation', 'début', 'durée totale (min)', 'avant 1re saisie EXAM', 'jusqu\'au texte collé', 'Stellair (min)', 'paiement → validation', 'changements d\'onglet', 'clics', '😤'],
-      ...consultations(j).map((c) => [c.cons, new Date(c.debut).toLocaleString('fr-FR'), min(c.total), min(c.avantSaisie), min(c.collage), min(c.stellair), min(c.apresPaiement), c.onglets, c.clics, c.agace])]));
+    telecharger(`chrono-consultations-${jour}.csv`, csv([['consultation', 'début', 'jusqu\'à la fiche suivante (min)', 'durée totale (min)', 'avant 1re saisie EXAM', 'jusqu\'au texte collé', 'saisie EXAM (min)', 'Stellair (min)', 'paiement → validation', 'changements d\'onglet', 'clics', '😤'],
+      ...consultations(j).map((c) => [c.cons, new Date(c.debut).toLocaleString('fr-FR'), min(c.cycle), min(c.total), min(c.avantSaisie), min(c.collage), min(c.saisieExam), min(c.stellair), min(c.apresPaiement), c.onglets, c.clics, c.agace])]));
   }
 
   /* ===== Interface : ⏱ en bas à gauche, 😤 juste au-dessus ===== */
@@ -213,7 +245,9 @@
     const cs = consultations(lireJournal()).filter((c) => new Date(c.debut).toDateString() === auj);
     const lignes = [
       ['Consultations aujourd\'hui', cs.length],
+      ['Entre deux fiches (médiane)', min(mediane(cs.map((c) => c.cycle))) + ' min'],
       ['Durée médiane (fiche → validation)', min(mediane(cs.map((c) => c.total))) + ' min'],
+      ['Saisie / dictée EXAM (médiane)', min(mediane(cs.map((c) => c.saisieExam))) + ' min'],
       ['Avant la 1re saisie d\'EXAM', min(mediane(cs.map((c) => c.avantSaisie))) + ' min'],
       ['Stellair (1re page → paiement)', min(mediane(cs.map((c) => c.stellair))) + ' min'],
       ['Paiement → validation du dossier', min(mediane(cs.map((c) => c.apresPaiement))) + ' min'],
