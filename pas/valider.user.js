@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.7
+// @version      1.8
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -511,10 +511,25 @@
   // Intitulé du bouton : rappelle ce qui va être fait, ex. « ✔ G · 70 %+CB »
   function resume() {
     const r = lire();
-    if (r.stellair) return `✔ Stellair${r.valider ? '' : ' (sans valider)'}`;
+    if (r.stellair) return '✔ Valider le dossier';
     const cot = r.cotations.filter((c) => c.actif).map((c) => sansPrix(c.texte)).join('+') || 'sans cotation';
     const reg = { '70cb': '70 %+CB', tp: 'TP', cb: 'CB', aucun: '' }[r.reglement];
     return `✔ ${cot}${reg ? ' · ' + reg : ''}${r.valider ? '' : ' (sans valider)'}`;
+  }
+
+  // ✔ en bas à droite, puis Ok sur « Terminer la fiche ? »
+  async function validerDossier(b) {
+    const v = boutonValider();
+    if (!v) { b.classList.add('retire'); setTimeout(() => b.classList.remove('retire'), 1500); return alert('Bouton ✔ de Somelog introuvable'); }
+    b.classList.add('encours');
+    const confirmer = window.confirm;
+    window.confirm = (m) => (/Terminer la fiche/i.test(m || '') ? true : confirmer.call(window, m));
+    v.click();
+    await attendreOk();
+    window.confirm = confirmer;
+    b.classList.remove('encours');
+    b.classList.add('fait');
+    setTimeout(() => b.classList.remove('fait'), 1500);
   }
 
   /* ===== Envoi automatique depuis Stellair =====
@@ -539,7 +554,8 @@
     document.head.appendChild(css);
     const racine = el('div', { id: 'sr-valider' });
     const reglages = el('div', { className: 'reglages', hidden: true });
-    const go = bouton(resume(), 'go', () => valider(go));
+    // Avec Stellair, tout est déjà rempli à la validation du paiement : le bouton ne fait que valider le dossier
+    const go = bouton(resume(), 'go', () => (lire().stellair ? validerDossier(go) : valider(go)));
 
     function remplirReglages() {
       const r = lire();
