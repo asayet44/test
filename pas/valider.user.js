@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.8
+// @version      1.9
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -208,7 +208,15 @@
 
   // Actes lus dans le récapitulatif Stellair (G, SNP, QAJA005 [M]…) → options des menus de PAS.
   // SNP → « SNP (SAS) » ; un modificateur ([M]) est ajouté comme sa propre option s'il existe dans PAS.
-  function cotationDesActes(actes) {
+  // Codes Stellair qui portent un autre nom dans Somelog (Stellair → Somelog)
+  const EQUIVALENCES = {
+    CRS: 'CRD', // majoration samedi après-midi : CRS dans Stellair, CRD dans Somelog
+  };
+
+  function cotationDesActes(actesStellair) {
+    const actes = actesStellair.map((a) => ({
+      ...a, code: EQUIVALENCES[a.code] || a.code, modificateurs: a.modificateurs.map((m) => EQUIVALENCES[m] || m),
+    }));
     const options = Object.entries(listesCotation()).flatMap(([liste, menu]) => [...menu.options].slice(1).map((o) => ({
       liste, texte: sansPrix(o.text),
       code: (sansPrix(o.text).match(/^[A-Z][A-Z0-9]*/) || [''])[0], // « DEQP003 : ECG… » → DEQP003, « SNP (SAS) » → SNP
