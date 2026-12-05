@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.6
+// @version      1.7
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -285,7 +285,7 @@
   const totalPAS = () => nombre((zoneCompta()?.textContent.match(/Total\s*:\s*([\d.,]+)/) || [])[1]);
 
   /* ===== Le bouton ✔ ===== */
-  // prep = envoi automatique depuis Stellair : Hospitalisation NON + cotation, sans règlement ni validation
+  // prep = envoi automatique depuis Stellair : Hospitalisation NON + cotation + règlement, sans valider le dossier
   let enCours = false;
   async function valider(b, prep = false) {
     if (enCours) return false;
@@ -368,8 +368,6 @@
       }
     }
 
-    if (prep) { b.title = `Préparé depuis Stellair : ${etapes.join(', ')}`; return fin(true); }
-
     // Règlement : d'après la FSE (montants + moyen de paiement choisi dans Stellair), sinon le réglage fixe
     let reglement = r.reglement;
     let patient = 'CB';
@@ -404,6 +402,9 @@
         etapes.push(reglement === 'tp' ? 'TP seul' : reglement === 'cb' ? `${patient} seul` : `70 % puis ${patient}`);
       }
     }
+
+    // Envoi automatique depuis Stellair : tout est rempli, c'est le médecin qui valide le dossier
+    if (prep) { b.title = `Rempli depuis Stellair : ${etapes.join(', ')}`; return fin(true); }
 
     if (r.valider) {
       const v = boutonValider();
@@ -518,7 +519,7 @@
 
   /* ===== Envoi automatique depuis Stellair =====
      Dès que le paiement est validé dans Stellair (script « Stellair FSE sans CB » 1.1), la fiche Somelog ouverte
-     reçoit Hospitalisation NON + la cotation de la FSE. Le règlement et ✔ restent pour le bouton. */
+     reçoit Hospitalisation NON, la cotation et le règlement de la FSE. Seule la validation du dossier reste à faire. */
   const CLE_PREP = 'sr-prep-fait';
   const PREP_RECENTE_MS = 10 * 60 * 1000; // une FSE plus ancienne n'est pas reportée sur la fiche qu'on vient d'ouvrir
   setInterval(() => {
