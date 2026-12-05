@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Valider la consultation (bêta)
 // @namespace    saisie-rapide-valider
-// @version      1.3
+// @version      1.4
 // @description  Un bouton ✔ : Hospitalisation NON, cotation, règlement puis Valider ; réglages dans ⚙
 // @match        https://somenor.net/*
 // @grant        none
@@ -101,10 +101,20 @@
   // Clé d'une cotation : « QAJA005 : Suture de plaie… {77.60} » et la ligne « QAJA005 {77.60} » → « QAJA005 »
   const cle = (t) => sansPrix(t).split(' : ')[0];
   // Lignes de cotation affichées sous les menus (« G {30} », « MEG {5} »), avec leur élément pour pouvoir les retirer
-  const lignesCotees = () => [...(zoneCompta()?.querySelectorAll('*') || [])]
-    .filter((e) => !e.closest('select'))
-    .map((e) => ({ el: e, code: (texteDirect(e).match(/^(.+?) \{[\d.,]+\}$/) || [])[1] }))
-    .filter((x) => x.code).map((x) => ({ el: x.el, code: cle(x.code) }));
+  // Une ligne peut s'afficher sans son prix (« MEG » ajouté automatiquement par Somelog) : on la reconnaît
+  // alors parce que son texte est un code des menus NGAP / CCAM / LOCAL
+  const codesMenus = () => new Set(Object.values(listesCotation()).flatMap((m) => [...m.options].slice(1).map((o) => cle(o.text))));
+  const lignesCotees = () => {
+    const codes = codesMenus();
+    return [...(zoneCompta()?.querySelectorAll('*') || [])]
+      .filter((e) => !e.closest('select'))
+      .map((e) => {
+        const t = texteDirect(e);
+        const avecPrix = (t.match(/^(.+?) \{[\d.,]+\}$/) || [])[1];
+        return { el: e, code: avecPrix ? cle(avecPrix) : codes.has(t) ? t : null };
+      })
+      .filter((x) => x.code);
+  };
   const dejaCotees = () => lignesCotees().map((x) => x.code);
   const combien = (code) => dejaCotees().filter((d) => d === code).length;
 
