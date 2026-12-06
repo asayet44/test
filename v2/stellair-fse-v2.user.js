@@ -1,0 +1,1369 @@
+// ==UserScript==
+// @name         [V2] Stellair FSE rapide + Pont sécurisé
+// @namespace    copilote-stellair-v2
+// @version      2.7
+// @description  FSE Stellair rapide même en onglet arrière-plan (MutationObserver + réveil auto sur ping/DDN), gestion popup Acte IK, détection ALD+C2S, choix auto bénéficiaire, favoris Actes et télécommande depuis Somelog.
+// @match        https://fse.stellair.fr/*
+// @match        https://somenor.net/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @updateURL    https://raw.githubusercontent.com/asayet44/test/main/v2/stellair-fse-v2.user.js
+// @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/v2/stellair-fse-v2.user.js
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const CLE_PONT_GM = 'copilote-v2-fse';
+  const CLE_PONT_LS = 'copilote-v2-fse';
+  const CLE_ETAT_GM = 'copilote-v2-etat';
+  const CLE_ETAT_LS = 'copilote-v2-etat';
+  const CLE_CMD_GM = 'copilote-v2-cmd';
+  const CLE_CMD_LS = 'copilote-v2-cmd';
+  const CLE_PAS_DDN_GM = 'copilote-v2-pas-ddn';
+  const CLE_PAS_DDN_LS = 'copilote-v2-pas-ddn';
+  const CLE_REGLAGES = 'copilote-v2-stellair-cfg';
+  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.3';
+
+  /* =========================================================================
+     CÔTÉ SOMELOG : pont bidirectionnel instantané (FSE + État live + Commandes + DDN)
+     ========================================================================= */
+  if (location.hostname === 'somenor.net') {
+    const lireDdnDirectePAS = () => {
+      const t = document.body?.innerText || '';
+      const mAge = t.match(/\b(?:[MFH]\s+)?\d+\s*(?:ans?|a|mois|m|jours?|j)(?:\s+\d+\s*(?:mois|m|jours?|j))?\s*\((\d{2}\/\d{2}\/(?:19|20)\d{2})\)/i);
+      return mAge ? mAge[1] : '';
+    };
+
+    const publierFseVersPAS = (fse) => {
+      try {
+        localStorage.setItem(CLE_PONT_LS, JSON.stringify({
+          fse: fse || null,
+          vu: Date.now(),
+          version: VERSION,
+        }));
+        document.dispatchEvent(new CustomEvent('copilote-v2-fse-maj'));
+      } catch { /* stockage bloqué */ }
+    };
+
+    const publierEtatVersPAS = (etatStellair) => {
+      try {
+        localStorage.setItem(CLE_ETAT_LS, JSON.stringify(etatStellair || null));
+        document.dispatchEvent(new CustomEvent('copilote-v2-etat-maj'));
+      } catch { /* stockage bloqué */ }
+    };
+
+    let derniereDdnPubliee = '';
+    let dernierIkPublie = null;
+    const publierDdnVersStellair = () => {
+      try {
+        let ddn = '';
+        let ik = null;
+        let t = Date.now();
+        const raw = localStorage.getItem(CLE_PAS_DDN_LS);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          if (obj?.ddn) { ddn = obj.ddn; t = obj.t || t; }
+          if (obj?.ik !== undefined) ik = obj.ik;
+        }
+        const directe = lireDdnDirectePAS();
+        if (directe) { ddn = directe; t = Date.now(); }
+        if (ddn && (ddn !== derniereDdnPubliee || ik !== dernierIkPublie)) {
+          derniereDdnPubliee = ddn;
+          dernierIkPublie = ik;
+          GM_setValue(CLE_PAS_DDN_GM, { ddn, ik, t });
+        }
+      } catch { /* stockage bloqué */ }
+    };
+
+    let derniereCmdId = '';
+    const relayerCmdVersStellair = () => {
+      try {
+        const raw = localStorage.getItem(CLE_CMD_LS);
+        if (!raw) return;
+        const cmd = JSON.parse(raw);
+        if (!cmd || !cmd.id || cmd.id === derniereCmdId) return;
+        derniereCmdId = cmd.id;
+        GM_setValue(CLE_CMD_GM, cmd);
+      } catch { /* stockage bloqué */ }
+    };
+
+    // Initialisation
+    publierFseVersPAS(GM_getValue(CLE_PONT_GM, null));
+    publierEtatVersPAS(GM_getValue(CLE_ETAT_GM, null));
+    publierDdnVersStellair();
+
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(CLE_PONT_GM, (_n, _a, nouveau) => publierFseVersPAS(nouveau));
+      GM_addValueChangeListener(CLE_ETAT_GM, (_n, _a, nouveau) => publierEtatVersPAS(nouveau));
+    }
+
+    document.addEventListener('copilote-v2-ddn-maj', publierDdnVersStellair);
+    document.addEventListener('copilote-v2-cmd-maj', relayerCmdVersStellair);
+
+    setInterval(() => {
+      publierDdnVersStellair();
+      relayerCmdVersStellair();
+      publierEtatVersPAS(GM_getValue(CLE_ETAT_GM, null));
+      publierFseVersPAS(GM_getValue(CLE_PONT_GM, null));
+    }, 1000);
+    return;
+  }
+
+  /* =========================================================================
+     CÔTÉ STELLAIR
+     ========================================================================= */
+  const DEFAUT_CFG = {
+    attenteAldMs: 1800,
+    stableActesMs: 1200,
+    autoBeneficiaire: true,
+  };
+  const lireCfg = () => {
+    try { return { ...DEFAUT_CFG, ...JSON.parse(localStorage.getItem(CLE_REGLAGES) || '{}') }; }
+    catch { return { ...DEFAUT_CFG }; }
+  };
+  const ecrireCfg = (c) => {
+    try { localStorage.setItem(CLE_REGLAGES, JSON.stringify(c)); } catch { /* rien */ }
+  };
+
+  const DUREE_MAX_MS = 3 * 60 * 1000;
+  const ATTENTE_COTATION_MS = 10 * 60 * 1000;
+  const STUCK_MS = 7000;
+  const PAS_DDN_FRAICHE_MS = 60 * 60 * 1000;
+  const RE_VALIDER = /^(Sécuriser|Valider|Signer)\b/;
+  const RE_DATE = /\b(\d{2}\/\d{2}\/(?:19|20)\d{2})\b/;
+  const RE_DATE_G = /\b(\d{2}\/\d{2}\/(?:19|20)\d{2})\b/g;
+  const RE_AGE_DDN = /\b\d+\s*(?:ans?|mois|jours?|semaines?|a(?:\s*\d+\s*m)?)\s*\((\d{2}\/\d{2}\/(?:19|20)\d{2})\)/i;
+
+  const CLE_FLUX = 'copilote-v2-flux';
+  const CLE_CB = 'copilote-v2-cb';
+  const CLE_RESUME = 'copilote-v2-resume';
+
+  const norm = (s) => (s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const visible = (el) => el.getClientRects().length > 0;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const eur = (n) => Number(n || 0).toFixed(2).replace('.', ',') + ' €';
+
+  function dateDuJour() {
+    const auj = new Date();
+    return `${String(auj.getDate()).padStart(2, '0')}/${String(auj.getMonth() + 1).padStart(2, '0')}/${auj.getFullYear()}`;
+  }
+
+  function lireInfosSomelogActives() {
+    const obj = GM_getValue(CLE_PAS_DDN_GM, null);
+    if (!obj || (obj.t && Date.now() - obj.t > PAS_DDN_FRAICHE_MS)) return { ddn: '', ik: null };
+    const ddn = (obj.ddn && RE_DATE.test(obj.ddn)) ? obj.ddn : '';
+    const ik = Number.isFinite(obj.ik) ? obj.ik : null;
+    return { ddn, ik };
+  }
+  const lireDdnSomelogActive = () => lireInfosSomelogActives().ddn;
+
+  let pasDdnActive = lireInfosSomelogActives().ddn;
+  let pasIkActif = lireInfosSomelogActives().ik;
+  if (typeof GM_addValueChangeListener === 'function') {
+    GM_addValueChangeListener(CLE_PAS_DDN_GM, (_n, _a, nouveau) => {
+      pasDdnActive = (nouveau && RE_DATE.test(nouveau.ddn || '')) ? nouveau.ddn : '';
+      pasIkActif = Number.isFinite(nouveau?.ik) ? nouveau.ik : null;
+      dessiner(); // republie aussi l'état live -> réveille la pastille 🟢 côté Somelog !
+    });
+  }
+
+  function chercher(texte, racine = document.documentElement) {
+    const ok = texte instanceof RegExp ? (t) => texte.test(t) : (t) => t === texte;
+    return [...racine.querySelectorAll('*')].filter((el) =>
+      !el.closest('#copilote-stellair') && ok(norm(el.textContent)) && visible(el)
+      && ![...el.children].some((c) => ok(norm(c.textContent))));
+  }
+  const present = (texte, racine) => chercher(texte, racine).length > 0;
+  const cliquable = (el) => el.closest('button, a, [role="button"], label, [tabindex]') || el;
+  const plusBas = (els) => [...els].sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+
+  function cliquer(el, manuel = false) {
+    if (!manuel) verifierPause();
+    el.scrollIntoView({ block: 'center' });
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    el.click();
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+  }
+
+  /* ---------- Détection des bénéficiaires (modale OU page dédiée) ---------- */
+  const nbDates = (el) => (norm(el.textContent).match(RE_DATE_G) || []).length;
+
+  function modaleOuverte() {
+    const mods = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal, [class*="modal-content"], [class*="dialog"]')]
+      .filter((e) => !e.closest('#copilote-stellair') && visible(e) && e.getBoundingClientRect().width > 180);
+    return mods.pop() || null;
+  }
+
+  function estDansEtapeFSE() {
+    return (present('Feuille de soins électronique') && present('Créer'))
+      || present('Nature de prise en charge')
+      || present('Contexte du parcours de soins')
+      || present('Rechercher un favori')
+      || present('Informations de la mutuelle')
+      || present(/^Facturation - /)
+      || present(/^Reste à payer patient/)
+      || finVisible();
+  }
+
+  function extraireCartesBeneficiaires(racine) {
+    const auj = dateDuJour();
+    const cartes = [];
+    const vus = new Set();
+
+    for (const el of racine.querySelectorAll('*')) {
+      if (el.closest('#copilote-stellair') || !visible(el)) continue;
+      if (nbDates(el) !== 1 || [...el.children].some((c) => nbDates(c) === 1)) continue;
+      const tEl = norm(el.textContent);
+      if (/^Le \d\d\/\d\d\/\d{4}/i.test(tEl)) continue;
+
+      let ligne = el;
+      while (
+        ligne.parentElement
+        && ligne.parentElement !== racine
+        && ligne.parentElement !== document.body
+        && nbDates(ligne.parentElement) === 1
+        && norm(ligne.parentElement.textContent).length < 200
+      ) {
+        ligne = ligne.parentElement;
+      }
+      if (vus.has(ligne)) continue;
+      const tLigne = norm(ligne.textContent);
+      const m = tLigne.match(RE_DATE);
+      if (!m) continue;
+      if (m[1] === auj && !/\b(?:jour|mois|an|né)/i.test(tLigne)) continue;
+
+      vus.add(ligne);
+      const nomBrut = tLigne.split(/\d+\s*(?:ans?|mois|jours?)|\(?\d{2}\/\d{2}\/(?:19|20)\d{2}\)?/i)[0];
+      const nom = norm(nomBrut).replace(/[-–—•|]+$/, '').trim();
+      cartes.push({ el: ligne, ddn: m[1], nom, texte: tLigne });
+    }
+
+    return cartes.filter((c) => !cartes.some((autre) => autre !== c && c.el.contains(autre.el)));
+  }
+
+  function lignesBeneficiaires() {
+    if (estDansEtapeFSE()) return [];
+    const mod = modaleOuverte();
+    if (mod) {
+      const dansMod = extraireCartesBeneficiaires(mod);
+      if (dansMod.length >= 1) return dansMod;
+    }
+    const tous = extraireCartesBeneficiaires(document.body);
+    if (tous.length >= 2) return tous;
+    if (!present('Lire la carte Vitale') && tous.length === 1 && flux && flux.faits.includes('carte')) return tous;
+    return [];
+  }
+
+  /* ---------- Détection dynamique des favoris de cotation sur la page Actes ---------- */
+  let cacheFavorisDOM = []; // [{ nom, btn }]
+
+  function detecterFavorisActes() {
+    if (!present('Rechercher un favori')) {
+      cacheFavorisDOM = [];
+      return [];
+    }
+    const ancre = chercher('Rechercher un favori')[0]
+      || [...document.querySelectorAll('input')].find((i) => /favori/i.test(i.placeholder || ''));
+    if (!ancre) return [];
+
+    const boutons = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => {
+      if (b.closest('#copilote-stellair') || !visible(b) || b.disabled) return false;
+      if (!(ancre.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+      const r = b.getBoundingClientRect();
+      const t = norm(b.textContent);
+      // Bouton « + » (texte + ou petite icône carrée ≤ 46px à gauche du nom du favori)
+      return t === '+' || (/ajout|plus/i.test(b.getAttribute('aria-label') || b.title || '')) || (r.width > 12 && r.width <= 46 && r.height > 12 && r.height <= 46 && t.length <= 2);
+    });
+
+    const res = [];
+    const vus = new Set();
+    for (const btn of boutons) {
+      let ligne = btn.parentElement;
+      while (ligne && ligne !== document.body && norm(ligne.textContent).length < 4) ligne = ligne.parentElement;
+      if (!ligne) continue;
+      // Remonte légèrement si le nom du favori est dans le frère voisin
+      if (norm(ligne.textContent).replace(/^\+\s*/, '').length < 2 && ligne.parentElement && norm(ligne.parentElement.textContent).length < 110) {
+        ligne = ligne.parentElement;
+      }
+      const brut = norm(ligne.textContent).replace(/^\+\s*/, '').trim();
+      if (!brut || brut.length < 2 || brut.length > 90) continue;
+      if (/^(Suivant|Précédent|Retour|Total|Rechercher|Ajouter|Annuler|Valider|Favoris)/i.test(brut)) continue;
+      // Garde l'intitulé principal (1re partie lisible, ex. "Consult SNP (G + SNP)" -> "Consult SNP")
+      const nom = brut.slice(0, 38);
+      if (vus.has(nom)) continue;
+      vus.add(nom);
+      res.push({ nom, btn });
+      if (res.length >= 16) break;
+    }
+
+    cacheFavorisDOM = res;
+    return res.map((x) => x.nom);
+  }
+
+  function cliquerFavoriActes(nom) {
+    detecterFavorisActes();
+    const trouve = cacheFavorisDOM.find((x) => x.nom === nom)
+      || cacheFavorisDOM.find((x) => x.nom.toLowerCase().includes(nom.toLowerCase()));
+    if (trouve && trouve.btn?.isConnected) {
+      cliquer(trouve.btn, true);
+      return true;
+    }
+    // Secours : méthode boutonPlus par texte du libellé
+    for (const libelle of chercher(nom)) {
+      for (let ligne = libelle.parentElement; ligne && norm(ligne.textContent).length < 90; ligne = ligne.parentElement) {
+        const avant = [...ligne.querySelectorAll('button, [role="button"], a')].filter(
+          (b) => !b.contains(libelle) && b.compareDocumentPosition(libelle) & Node.DOCUMENT_POSITION_FOLLOWING
+        );
+        if (avant.length) { cliquer(avant[avant.length - 1], true); return true; }
+      }
+    }
+    return false;
+  }
+
+  /* ---------- Miroir de secours si Stellair bloque ---------- */
+  let miroir = false;
+  let listeMiroir = [];
+  let sigMiroir = '';
+  let dernierMiroir = 0;
+  let activite = Date.now();
+
+  function candidatsPage() {
+    const res = [];
+    const vus = new Set();
+    const ajouter = (t, el, perso) => {
+      const k = t.slice(0, 44);
+      if (k && !vus.has(k)) { vus.add(k); res.push({ t: k, el, perso }); }
+    };
+    const benefs = lignesBeneficiaires();
+    for (const b of benefs) ajouter(b.texte, b.el, true);
+
+    const zone = modaleOuverte() || document.body;
+    const boutons = [];
+    for (const el of zone.querySelectorAll('button, [role="button"], a[href], input[type="button"], input[type="submit"]')) {
+      if (el.closest('#copilote-stellair') || !visible(el) || el.disabled) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) boutons.push({ el, top: r.top });
+    }
+    boutons.sort((a, b) => b.top - a.top);
+    for (const { el } of boutons) ajouter(norm(el.value || el.textContent), el, false);
+    return res.slice(0, 12);
+  }
+
+  function rafraichirMiroir(force) {
+    dernierMiroir = Date.now();
+    listeMiroir = candidatsPage();
+    const sig = listeMiroir.map((x) => x.t).join('|');
+    if (force || sig !== sigMiroir) { sigMiroir = sig; dessiner(); }
+  }
+  function montrerMiroir() { miroir = true; rafraichirMiroir(true); }
+
+  // Attente réactive par MutationObserver : ne subit PAS le bridage 1 s des timers Firefox en onglet arrière-plan !
+  function attendre(fn, ms) {
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        try {
+          verifierPause();
+          const r = fn();
+          if (r) { cleanup(); resolve(r); return true; }
+          if (Date.now() >= fin) { cleanup(); resolve(null); return true; }
+          return false;
+        } catch (e) {
+          cleanup();
+          reject(e);
+          return true;
+        }
+      };
+      const fin = Date.now() + ms;
+      let obs = null;
+      let timer = null;
+      const cleanup = () => {
+        if (obs) { obs.disconnect(); obs = null; }
+        if (timer) { clearInterval(timer); timer = null; }
+      };
+      if (check()) return;
+      obs = new MutationObserver(() => check());
+      obs.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+      timer = setInterval(check, 200);
+    });
+  }
+
+  let etapeEnCours = null;
+  let forcerSuivantActes = false;
+
+  const pageChangee = () => !etapeEnCours.detecte()
+    || ETAPES.some((e) => e !== etapeEnCours && !flux.faits.includes(e.nom) && e.detecte());
+
+  async function suivant(re = /^Suivant/, verifier = true) {
+    for (let essai = 0; essai < 4; essai++) {
+      const bouton = await attendre(() => {
+        const el = plusBas(chercher(re));
+        const b = el && cliquable(el);
+        return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
+      }, 8000);
+      if (!bouton) stop('Bouton « Suivant » introuvable ou grisé');
+      cliquer(bouton);
+      if (!verifier || !etapeEnCours || await attendre(pageChangee, 5000)) return;
+      afficher(`FSE : ${etapeEnCours.nom}, nouvel essai…`);
+    }
+    stop('La page ne passe pas à la suite : clique Suivant à la main');
+  }
+
+  /* ---------- Lectures structurées (Identité + DDN + montants + actes) ---------- */
+  function totalActes(texte = document.body.innerText) {
+    if (!/Total (des )?actes/i.test(texte)) return null;
+    const montants = [...texte.matchAll(/Total (?:des )?actes[^\d]{0,40}?(\d[\d\s]*[.,]\d{2})/gi)]
+      .map((m) => parseFloat(m[1].replace(/\s/g, '').replace(',', '.')));
+    return Math.max(0, ...montants);
+  }
+
+  const montantPatient = (texte) => {
+    const m = texte.match(/À payer par le patient\s*([\d.,]+)\s*€/);
+    return m ? parseFloat(m[1].replace(',', '.')) : null;
+  };
+
+  const euros = (texte, libelle) => {
+    const m = texte.match(new RegExp(libelle + '\\s*([\\d.,]+)\\s*€'));
+    return m ? m[1].replace('.', ',') + ' €' : '?';
+  };
+
+  function lireActes(texte) {
+    const zone = texte.split(/Prestations/)[1]?.split(/Détails facture/)[0] || '';
+    return [...zone.matchAll(/Le \d\d\/\d\d\/\d{4}\s+([A-Z][A-Z0-9]*)\s*(?:\[([A-Z0-9, ]+)\])?\s+([\d.,]+)\s*€/g)]
+      .map((m) => ({
+        code: m[1],
+        modificateurs: m[2] ? m[2].split(/[, ]+/).filter(Boolean) : [],
+        montant: parseFloat(m[3].replace(',', '.')),
+      }));
+  }
+
+  const libelleActes = (actes) => (actes || [])
+    .map((a) => a.code + (a.modificateurs?.length ? ` [${a.modificateurs.join(',')}]` : ''))
+    .join(' + ');
+
+  function lireMotifRecap(texte) {
+    const t = texte || '';
+    if (/soins en rapport avec une ALD|exon[eé]ration\s*:?\s*ALD\b/i.test(t)) return 'ALD';
+    if (/\b(C2S|CSS)\b|compl[eé]mentaire sant[eé] solidaire/i.test(t)) return 'C2S';
+    if (/\bAME\b|aide m[eé]dicale d['’][eé]tat/i.test(t)) return 'AME';
+    if (/accident (?:du|de) travail|\bAT\/MP\b/i.test(t)) return 'AT';
+    if (/assurance maternit[eé]|exon[eé]ration\s*:?\s*maternit[eé]/i.test(t)) return 'MAT';
+    // Ne JAMAIS déduire EXO du mot générique « Exonération » (qui est un titre de rubrique sur toutes les FSE) :
+    // EXO vient uniquement de la pastille exacte « EXO » lue par lireMotifs().
+    return '';
+  }
+
+  function lireRecap(texte) {
+    return {
+      mode: norm((texte.match(/Facturation - ([^\n]+)/) || [])[1]),
+      total: euros(texte, 'Total facture'),
+      amo: euros(texte, 'Part AMO'),
+      amc: euros(texte, 'Part AMC'),
+      patient: euros(texte, 'À payer par le patient'),
+      actes: lireActes(texte),
+      motifRecap: lireMotifRecap(texte),
+    };
+  }
+
+  const estNomValide = (s) => {
+    const t = norm(s);
+    return t.length >= 3 && t.length <= 60
+      && !/\d{2}\/\d{2}\/\d{4}/.test(t)
+      && !/^(Stellair|Prise en charge|Parcours|Supports de droits|Carte Vitale|Droits en ligne|Feuille de soins|Facturation)/i.test(t);
+  };
+
+  function lireIdentitePatient() {
+    if (lignesBeneficiaires().length >= 2) return { nom: '', ddn: '' };
+
+    const candidats = [];
+    for (const el of document.body.querySelectorAll('*')) {
+      if (el.closest('#copilote-stellair') || !visible(el)) continue;
+      const t = norm(el.textContent);
+      if (t.length > 80) continue;
+      const m = t.match(RE_AGE_DDN);
+      if (!m) continue;
+      if ([...el.children].some((c) => RE_AGE_DDN.test(norm(c.textContent)))) continue;
+      const r = el.getBoundingClientRect();
+      candidats.push({ el, ddn: m[1], score: r.top + r.left });
+    }
+
+    if (candidats.length) {
+      candidats.sort((a, b) => a.score - b.score);
+      const cible = candidats[0];
+      let nom = '';
+      for (let p = cible.el.parentElement, h = 0; p && h < 4 && !nom; p = p.parentElement, h++) {
+        const lignes = (p.innerText || '').split('\n').map(norm).filter(Boolean);
+        const idx = lignes.findIndex((l) => l.includes(cible.ddn));
+        if (idx > 0 && estNomValide(lignes[idx - 1])) nom = lignes[idx - 1];
+      }
+      return { nom, ddn: cible.ddn };
+    }
+
+    const mGlobal = (document.body.innerText || '').match(RE_AGE_DDN);
+    if (mGlobal) return { nom: '', ddn: mGlobal[1] };
+
+    return { nom: '', ddn: '' };
+  }
+
+  const RE_MOTIFS_TOKENS = /\b(ALD|C2S|CSS|EXO|AT|MP|AME|CMU|ACS|PUMA|MAT|MATERNIT[EÉ]|INVALIDIT[EÉ]|PENSION)\b/gi;
+  let motifActuel = '';
+  let ddnActuelle = '';
+  let nomActuel = '';
+
+  // Reconnaît aussi les pastilles combinées ex. « ALD / C2S », « C2S · ALD » dans l'en-tête patient
+  function lireMotifs() {
+    const trouves = new Set();
+    for (const e of document.querySelectorAll('body *')) {
+      if (e.children.length > 0 || e.closest('#copilote-stellair') || !visible(e) || e.closest('label')) continue;
+      const t = norm(e.textContent);
+      if (!t || t.length > 26) continue;
+      const ctx = e.parentElement?.parentElement?.textContent || '';
+      if (!/\(\d\d\/\d\d\/\d{4}\)/.test(ctx) && !/Supports de droits/i.test(ctx)) continue;
+      for (const m of t.matchAll(RE_MOTIFS_TOKENS)) trouves.add(m[1].toUpperCase());
+    }
+    return [...trouves].join('+');
+  }
+
+  // Trouve la vraie case radio « ALD » (droits ADRi/CV actifs) dans le formulaire Prise en charge / Exonération
+  function trouverOptionRadioALD(inclureAttestation = false) {
+    const estDansForm = (el) => {
+      if (el.closest('label')) return true;
+      const p = el.parentElement;
+      if (p && p.querySelector('input[type="radio"], [role="radio"], input[type="checkbox"]')) return true;
+      const pp = p?.parentElement;
+      if (pp && pp.querySelector('input[type="radio"], [role="radio"]') && norm(pp.textContent).length < 60) return true;
+      return false;
+    };
+    const exacts = chercher(/^ALD$/i).filter(estDansForm);
+    if (exacts.length) return plusBas(exacts);
+    if (inclureAttestation) {
+      const att = chercher(/^ALD sur attestation$/i).filter(estDansForm);
+      if (att.length) return plusBas(att);
+    }
+    return null;
+  }
+
+  const chargementEnCours = () => !![...document.querySelectorAll('[role="progressbar"], .spinner, .loading, [class*="spinner"], [class*="loader"]')]
+    .find((e) => !e.closest('#copilote-stellair') && visible(e));
+
+  /* ---------- État résumé & publication temps réel vers Somelog ---------- */
+  let cb = 0;
+  try { cb = parseFloat(sessionStorage.getItem(CLE_CB)) || 0; } catch { /* rien */ }
+  function fixerCb(m) {
+    cb = m;
+    try { sessionStorage.setItem(CLE_CB, String(m)); } catch { /* rien */ }
+    dessiner();
+  }
+
+  let resume = {};
+  try { resume = JSON.parse(sessionStorage.getItem(CLE_RESUME)) || {}; } catch { /* rien */ }
+
+  function noter(champs, neuf = false) {
+    const base = neuf ? {} : resume;
+    const propre = { ...base, ...champs };
+    delete propre.texteCotation;
+    delete propre.texteRecap;
+    if (!propre.id && (propre.t || propre.pret || propre.ddn)) {
+      propre.id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+    resume = propre;
+    try { sessionStorage.setItem(CLE_RESUME, JSON.stringify(resume)); } catch { /* rien */ }
+    GM_setValue(CLE_PONT_GM, resume);
+    dessiner();
+  }
+
+  function etapeVisibleActuelle() {
+    if (present('Rechercher un favori')) return 'actes';
+    if (present(/^Facturation - /)) return 'récapitulatif';
+    if (finVisible()) return 'fin';
+    if (present(/^Reste à payer patient/)) return 'règlement';
+    if (present('Nature de prise en charge')) return 'prise en charge';
+    if (present('Contexte du parcours de soins')) return 'parcours';
+    if (present('Informations de la mutuelle')) return 'mutuelle';
+    if (present('Feuille de soins électronique') && present('Créer')) return 'fse';
+    if (lignesBeneficiaires().length >= 1) return 'bénéficiaire';
+    if (present('Lire la carte Vitale')) return 'accueil';
+    return etapeEnCours?.nom || '';
+  }
+
+  /* ---------- Gestion du popup « Acte IK » sur la page Actes facturés ---------- */
+  function trouverPopupIk() {
+    const titres = chercher(/^Acte IK$/i);
+    for (const t of titres) {
+      const mod = t.closest('[role="dialog"], .modal, .modal-dialog, .mat-dialog-container, .p-dialog, .cdk-overlay-pane')
+        || t.parentElement?.parentElement;
+      if (mod && visible(mod)) return mod;
+    }
+    return null;
+  }
+
+  function remplirEtValiderIk(valeur) {
+    const mod = trouverPopupIk();
+    if (!mod) return false;
+    const champ = [...mod.querySelectorAll('input')].find((i) => visible(i) && i.type !== 'checkbox' && i.type !== 'radio');
+    if (champ) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(champ, String(valeur));
+      else champ.value = String(valeur);
+      for (const ev of ['input', 'change', 'blur']) champ.dispatchEvent(new Event(ev, { bubbles: true }));
+    }
+    const bVal = [...mod.querySelectorAll('button, a, [role="button"]')].find((b) => visible(b) && /^Valider$/i.test(norm(b.textContent)));
+    if (bVal) { cliquer(bVal, true); return true; }
+    return false;
+  }
+
+  function annulerPopupIk() {
+    const mod = trouverPopupIk();
+    if (!mod) return false;
+    const bAnn = [...mod.querySelectorAll('button, a, [role="button"]')].find((b) => visible(b) && /^Annuler$/i.test(norm(b.textContent)));
+    if (bAnn) { cliquer(bAnn, true); return true; }
+    return false;
+  }
+
+  let dernierEtatPublie = 0;
+  function publierEtatLive(force = false) {
+    const maintenant = Date.now();
+    if (!force && maintenant - dernierEtatPublie < 700) return;
+    dernierEtatPublie = maintenant;
+
+    const surPageActes = present('Rechercher un favori');
+    const surPopupIk = Boolean(trouverPopupIk());
+    const favs = surPageActes ? detecterFavorisActes() : [];
+    const totActes = surPageActes ? (totalActes() || 0) : 0;
+
+    GM_setValue(CLE_ETAT_GM, {
+      vivantAt: maintenant,
+      version: VERSION,
+      enCours: Boolean(flux),
+      enPause: Boolean(flux?.pause),
+      enManuel: Boolean(flux?.manuel),
+      etape: etapeVisibleActuelle(),
+      message,
+      identite: resume.identite || nomActuel || '',
+      ddn: resume.ddn || ddnActuelle || '',
+      motif: resume.motif || motifActuel || '',
+      ald: Boolean(resume.ald),
+      cb,
+      surActes: surPageActes,
+      surPopupIk,
+      totalActes: totActes,
+      favorisActes: favs,
+      surChoixBenef: lignesBeneficiaires().length >= 1,
+      attentePaiement: Boolean((flux && flux.attente) || (!flux && cb > 0 && finVisible())),
+      surPagePaiement: Boolean(pagePaiement() && !(flux && !flux.manuel && flux.choix)),
+      miroirActif: miroir,
+      miroir: miroir ? listeMiroir.map((x, i) => ({ i, t: x.t, perso: x.perso })) : [],
+      resume: {
+        total: resume.total || '',
+        patient: resume.patient || '',
+        actes: resume.actes || [],
+        validee: Boolean(resume.validee),
+        pret: resume.pret || 0,
+      },
+    });
+  }
+
+  let surRecap = false;
+  function surveillerRecap() {
+    const pasDdn = lireDdnSomelogActive();
+    if (pasDdn !== pasDdnActive) { pasDdnActive = pasDdn; dessiner(); }
+
+    const motif = lireMotifs();
+    if (motif && motif !== motifActuel) {
+      motifActuel = motif;
+      if (resume.t || flux) noter({ motif });
+    }
+    const id = lireIdentitePatient();
+    if (id.ddn && (id.ddn !== ddnActuelle || (id.nom && id.nom !== nomActuel))) {
+      ddnActuelle = id.ddn;
+      if (id.nom) nomActuel = id.nom;
+      if (resume.t || flux || resume.ddn) {
+        noter({ ddn: ddnActuelle, identite: nomActuel });
+      }
+    }
+    const m = montantPatient(document.body.innerText);
+    if (m !== null && !surRecap) {
+      const idNow = lireIdentitePatient();
+      const ddnExacte = idNow.ddn || ddnActuelle;
+      const nomExact = idNow.nom || nomActuel;
+      noter({
+        ...lireRecap(document.body.innerText),
+        motif: motifActuel || lireMotifs(),
+        ddn: ddnExacte,
+        identite: nomExact,
+        t: Date.now(),
+      }, !flux);
+      fixerCb(m);
+    }
+    surRecap = m !== null;
+  }
+
+  /* ---------- Déroulé des étapes ---------- */
+  class Arret extends Error {}
+  function stop(msg) { throw new Arret(msg); }
+  const PAUSE = 'pause';
+  function verifierPause() { if (flux && flux.pause) throw new Arret(PAUSE); }
+
+  let flux = null;
+  try { flux = JSON.parse(sessionStorage.getItem(CLE_FLUX)); } catch { /* rien */ }
+  function sauver() {
+    try {
+      if (flux) sessionStorage.setItem(CLE_FLUX, JSON.stringify(flux));
+      else sessionStorage.removeItem(CLE_FLUX);
+    } catch { /* rien */ }
+  }
+
+  const finVisible = () => /Feuille de soins terminée|facture a été sécurisée/i
+    .test(document.documentElement.innerText.normalize('NFC'));
+
+  const MODES = {
+    cb: { nom: 'Carte bancaire', bouton: '💳 CB (SumUp)', re: /^Carte bancaire/i, sumup: true },
+    especes: { nom: 'Espèces', bouton: '💶 Espèces', re: /^Esp[eè]ces/i },
+    cheque: { nom: 'Chèque', bouton: '🧾 Chèque', re: /^Ch[eè]que/i },
+  };
+
+  async function cliquerBeneficiaire(carte, manuel = false) {
+    const interne = carte.el.querySelector('input[type="radio"], button, a, [role="button"]');
+    cliquer(interne || cliquable(carte.el), manuel);
+    if (interne) {
+      await pause(150);
+      if (lignesBeneficiaires().length) cliquer(cliquable(carte.el), manuel);
+    }
+    await pause(350);
+    if (lignesBeneficiaires().length) {
+      const mod = modaleOuverte() || document.body;
+      const btnConfirm = plusBas(chercher(/^(Valider|Continuer|Sélectionner|Suivant|Ouvrir|Confirmer)$/i, mod));
+      const b = btnConfirm && cliquable(btnConfirm);
+      if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+        cliquer(b, manuel);
+      }
+    }
+  }
+
+  async function selectionnerBeneficiaireParDdn(ddnCible, manuel = false) {
+    const benefs = lignesBeneficiaires();
+    if (!benefs.length) return { ok: false, raison: 'Liste des bénéficiaires non affichée' };
+    if (!ddnCible) return { ok: false, raison: 'Aucune DDN reçue de Somelog : clique le bon patient' };
+    const matches = benefs.filter((b) => b.ddn === ddnCible);
+    if (matches.length === 1) {
+      ddnActuelle = matches[0].ddn;
+      if (matches[0].nom) nomActuel = matches[0].nom;
+      noter({ ddn: ddnActuelle, identite: nomActuel });
+      await cliquerBeneficiaire(matches[0], manuel);
+      return { ok: true, ddn: ddnActuelle, nom: nomActuel };
+    }
+    if (matches.length > 1) {
+      return { ok: false, raison: `Plusieurs patients nés le ${ddnCible} (jumeaux ?) : choisis à la main` };
+    }
+    return { ok: false, raison: `Aucun patient né le ${ddnCible} sur la carte (fiche Somelog différente ?)` };
+  }
+
+  const ETAPES = [
+    {
+      nom: 'carte',
+      detecte: () => present('Lire la carte Vitale') && !resume.validee && !modaleOuverte(),
+      action: async () => cliquer(cliquable(chercher('Lire la carte Vitale')[0])),
+    },
+    {
+      nom: 'bénéficiaire',
+      detecte: () => lireCfg().autoBeneficiaire && lignesBeneficiaires().length >= 1,
+      action: async () => {
+        await pause(200);
+        const ddnCible = lireDdnSomelogActive();
+        const res = await selectionnerBeneficiaireParDdn(ddnCible, false);
+        if (!res.ok) stop(res.raison);
+        afficher(`Patient ${res.nom || res.ddn} choisi ✔`);
+        await attendre(() => lignesBeneficiaires().length === 0 || estDansEtapeFSE(), 6000);
+      },
+    },
+    {
+      nom: 'fse',
+      detecte: () => present('Feuille de soins électronique') && present('Créer'),
+      action: async () => {
+        const id = lireIdentitePatient();
+        if (id.ddn) {
+          ddnActuelle = id.ddn;
+          if (id.nom) nomActuel = id.nom;
+          noter({ ddn: ddnActuelle, identite: nomActuel });
+        }
+        cliquer(cliquable(chercher('Créer')[0]));
+      },
+    },
+    {
+      nom: 'prise en charge',
+      detecte: () => present('Nature de prise en charge'),
+      action: async () => {
+        const cfg = lireCfg();
+        const id = lireIdentitePatient();
+        if (id.ddn) {
+          ddnActuelle = id.ddn;
+          if (id.nom) nomActuel = id.nom;
+          noter({ ddn: ddnActuelle, identite: nomActuel });
+        }
+        afficher('Vérification ALD…');
+        const optionsToutes = () => [...chercher('ALD sur attestation'), ...chercher(/^ALD$/i)];
+        const aPastilleAld = () => /\bALD\b/i.test(`${motifActuel} ${lireMotifs()}`);
+        const delai = aPastilleAld() ? 4500 : cfg.attenteAldMs;
+
+        // Attend de façon réactive (MutationObserver) soit la case radio « ALD » seule (même en ALD+C2S !),
+        // soit la pastille ALD + option dans le formulaire
+        const cibleAld = await attendre(() => {
+          const radioAld = trouverOptionRadioALD(false);
+          if (radioAld) return radioAld;
+          if (aPastilleAld() || optionsToutes().length >= 2) {
+            return trouverOptionRadioALD(true) || plusBas(optionsToutes());
+          }
+          return null;
+        }, delai);
+
+        if (cibleAld) {
+          const radio = cibleAld.closest('label')
+            || cibleAld.parentElement?.querySelector('input[type="radio"], [role="radio"]')
+            || cibleAld.parentElement?.parentElement?.querySelector('input[type="radio"], [role="radio"]')
+            || cibleAld;
+          cliquer(radio);
+          afficher('ALD cochée ✔');
+          noter({ ald: true });
+        }
+        await suivant();
+      },
+    },
+    {
+      nom: 'parcours',
+      detecte: () => present('Contexte du parcours de soins'),
+      action: async () => { await suivant(); },
+    },
+    {
+      nom: 'actes',
+      detecte: () => present('Rechercher un favori'),
+      action: async () => {
+        const cfg = lireCfg();
+        forcerSuivantActes = false;
+        afficher('Choisis la cotation…');
+        publierEtatLive(true);
+        let vu = null;
+        let depuis = 0;
+        let ikTraitePopup = false;
+        const pret = () => {
+          if (!present('Rechercher un favori')) return true;
+          // Ne jamais cliquer Suivant tant que le popup « Acte IK » est ouvert
+          if (trouverPopupIk()) {
+            if (!ikTraitePopup) {
+              const info = lireInfosSomelogActives();
+              pasIkActif = info.ik;
+              if (Number.isFinite(pasIkActif) && pasIkActif > 0) {
+                ikTraitePopup = true;
+                remplirEtValiderIk(pasIkActif);
+                afficher(`IK = ${pasIkActif} validé ✔`);
+              } else {
+                publierEtatLive(true);
+              }
+            }
+            depuis = Date.now();
+            return false;
+          }
+          ikTraitePopup = false;
+          if (forcerSuivantActes) return true;
+          const t = totalActes();
+          if (!(t > 0)) { vu = null; return false; }
+          if (t !== vu) { vu = t; depuis = Date.now(); publierEtatLive(true); }
+          return Date.now() - depuis >= cfg.stableActesMs;
+        };
+        if (!await attendre(pret, ATTENTE_COTATION_MS)) stop('Cotation non saisie : choisis un acte puis Suivant');
+        flux.debut = Date.now();
+        sauver();
+        if (present('Rechercher un favori')) await suivant();
+      },
+    },
+    {
+      nom: 'mutuelle',
+      detecte: () => present('Informations de la mutuelle'),
+      action: async () => { await suivant(); },
+    },
+    {
+      nom: 'récapitulatif',
+      detecte: () => present(/^Facturation - /),
+      action: async () => {
+        if (present('Tout cocher')) stop('Avertissement sur le récapitulatif : vérifie puis Sécurisation');
+        const recap = lireRecap(document.body.innerText);
+        if (recap.total === '0,00 €') stop('Total facture à 0 € : aucune cotation');
+        const idNow = lireIdentitePatient();
+        noter({
+          ...recap,
+          motif: motifActuel || lireMotifs(),
+          ddn: idNow.ddn || ddnActuelle,
+          identite: idNow.nom || nomActuel,
+          t: Date.now(),
+        });
+        await suivant(/^Sécurisation/, false);
+        const valider = await attendre(() => finVisible() || plusBas(chercher(RE_VALIDER)), 45000);
+        if (!valider) stop('Page Sécurisation : valide à la main (ou via miroir)');
+        if (valider !== true) cliquer(cliquable(valider));
+        noter({ validee: true, securiseeAt: Date.now() });
+        for (const n of ['carte', 'bénéficiaire', 'fse']) if (!flux.faits.includes(n)) flux.faits.push(n);
+      },
+    },
+    {
+      nom: 'fin',
+      detecte: () => finVisible(),
+      action: async () => {
+        if (cb > 0) {
+          flux.attente = true;
+          sauver();
+          return afficher(`Reste ${eur(cb)} : mode de paiement ?`);
+        }
+        const ok = plusBas(chercher('OK'));
+        if (!ok) stop('Bouton OK introuvable');
+        cliquer(cliquable(ok));
+        noter({ paiement: 'Tiers payant', reglement: 'Rien à payer (TP intégral)', pret: Date.now() });
+        terminer('FSE validée ✔, transmise à Somelog');
+      },
+    },
+    {
+      nom: 'règlement',
+      detecte: () => flux.choix in MODES && present(/^Reste à payer patient/) && present('Enregistrer'),
+      action: async () => {
+        const mode = MODES[flux.choix];
+        if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
+        cliquer(cliquable(plusBas(chercher('Enregistrer'))));
+        noter({ reglement: `Règlement ${mode.nom} enregistré`, paiement: mode.nom, pret: Date.now() });
+        if (mode.sumup) terminer(`FSE ✔ — SumUp : ${eur(cb)}`);
+        else { terminer(`FSE ✔ — ${mode.nom} enregistré`); fixerCb(0); }
+      },
+    },
+  ];
+
+  const TOUTES_SAUF_FIN = ['carte', 'bénéficiaire', 'fse', 'prise en charge', 'parcours', 'actes', 'mutuelle', 'récapitulatif'];
+
+  function choisirMode(choix) {
+    if (!flux) flux = { manuel: true, debut: Date.now(), faits: [...TOUTES_SAUF_FIN, 'fin'] };
+    flux.attente = false;
+    flux.pause = false;
+    flux.choix = choix;
+    flux.debut = Date.now();
+    sauver();
+    try {
+      if (choix === 'plus tard') {
+        cliquer(cliquable(plusBas(chercher('OK')) || stop('Bouton OK introuvable')));
+        noter({ reglement: 'Règlement à saisir plus tard', paiement: 'DÛ', pret: Date.now() });
+        return terminer('FSE validée ✔, règlement plus tard');
+      }
+      cliquer(cliquable(plusBas(chercher(/^Ajouter un règlement/)) || stop('« Ajouter un règlement » introuvable')));
+      afficher(`${MODES[choix].nom} : enregistrement…`);
+    } catch (e) {
+      terminer('⚠ ' + e.message);
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || e.target.closest('#copilote-stellair')) return;
+    const txt = norm(e.target.closest('button, a, [role="button"]')?.textContent || e.target.textContent);
+    if (/Enregistrer/i.test(txt) && present(/^Reste à payer patient/)) {
+      for (const liste of document.querySelectorAll('select')) {
+        const choisi = norm(liste.selectedOptions[0]?.textContent);
+        if (visible(liste) && /^(Carte bancaire|Esp[eè]ces|Ch[eè]que|Virement)/i.test(choisi)) {
+          return noter({ paiement: choisi, reglement: `Règlement ${choisi} enregistré`, pret: Date.now() });
+        }
+      }
+      return noter({ paiement: 'Carte bancaire', reglement: 'Règlement enregistré', pret: Date.now() });
+    }
+    if (/^OK$/i.test(txt) && finVisible() && cb === 0) {
+      noter({ paiement: 'Tiers payant', reglement: 'TP intégral', pret: Date.now() });
+    }
+  }, true);
+
+  const pagePaiement = () => present(/^Reste à payer patient/) && present('Enregistrer');
+
+  function validerPaiement() {
+    const liste = [...document.querySelectorAll('select')].find(
+      (l) => visible(l) && /^(Carte bancaire|Esp[eè]ces|Ch[eè]que|Virement)/i.test(norm(l.selectedOptions[0]?.textContent))
+    );
+    const paiement = liste ? norm(liste.selectedOptions[0]?.textContent) : 'Carte bancaire';
+    cliquer(cliquable(plusBas(chercher('Enregistrer'))), true);
+    noter({ reglement: `Règlement ${paiement} enregistré`, paiement, pret: Date.now() });
+    if (!/^Carte bancaire/i.test(paiement)) fixerCb(0);
+    terminer(`FSE ✔ — ${paiement} transmis`);
+  }
+
+  function choisirType(re) {
+    for (const liste of document.querySelectorAll('select')) {
+      const opt = [...liste.options].find((o) => re.test(norm(o.textContent)));
+      if (!opt || !visible(liste)) continue;
+      if (!opt.selected) {
+        liste.value = opt.value;
+        liste.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return true;
+    }
+    return present(re);
+  }
+
+  function sauterPages() {
+    if (!flux.faits.includes('carte')) flux.faits.push('carte');
+    if (ETAPES.slice(4).some((e) => e.detecte())) {
+      for (const n of ['bénéficiaire', 'fse']) if (!flux.faits.includes(n)) flux.faits.push(n);
+    }
+  }
+
+  function mettreEnPause() {
+    if (!flux) return;
+    flux.pause = true;
+    sauver();
+    afficher('⏸ En pause');
+  }
+  function reprendre() {
+    if (!flux) return;
+    flux.pause = false;
+    flux.debut = Date.now();
+    activite = Date.now();
+    miroir = false;
+    sauterPages();
+    sauver();
+    afficher('FSE : reprise…');
+  }
+
+  function demarrer(ici = false, manuel = false) {
+    flux = { debut: Date.now(), faits: manuel ? [...TOUTES_SAUF_FIN] : [], manuel };
+    motifActuel = lireMotifs();
+    const id = lireIdentitePatient();
+    ddnActuelle = id.ddn;
+    nomActuel = id.nom;
+    pasDdnActive = lireDdnSomelogActive();
+    miroir = false;
+    activite = Date.now();
+    noter(ddnActuelle ? { ddn: ddnActuelle, identite: nomActuel } : {}, true);
+    fixerCb(0);
+    if (ici || (!present('Lire la carte Vitale') && !modaleOuverte())) sauterPages();
+    sauver();
+    afficher(manuel ? '✋ Manuel : pont actif' : 'FSE V2.3 : en cours…');
+  }
+
+  function terminer(msg) {
+    flux = null;
+    sauver();
+    if (/^(⚠|Erreur|Temps dépassé)/.test(msg)) montrerMiroir();
+    afficher(msg);
+  }
+
+  /* ---------- Réception des commandes à distance depuis Somelog ---------- */
+  let derniereCmdExecutee = '';
+  async function executerCommande(cmd) {
+    if (!cmd || !cmd.id || cmd.id === derniereCmdExecutee) return;
+    if (cmd.t && Date.now() - cmd.t > 30000) return;
+    derniereCmdExecutee = cmd.id;
+
+    switch (cmd.action) {
+      case 'ping': break; // réveille simplement l'onglet et republie l'état live
+      case 'demarrer': demarrer(false, false); break;
+      case 'demarrer_ici': demarrer(true, false); break;
+      case 'demarrer_manuel': demarrer(true, true); break;
+      case 'pause': mettreEnPause(); break;
+      case 'reprendre': reprendre(); break;
+      case 'stop': terminer('Arrêté depuis Somelog'); break;
+      case 'valider_ik': {
+        const val = Number.isFinite(cmd.payload?.ik) ? cmd.payload.ik : (pasIkActif || 0);
+        if (remplirEtValiderIk(val)) afficher(`IK = ${val} validé ✔`);
+        break;
+      }
+      case 'annuler_ik': {
+        if (annulerPopupIk()) afficher('Acte IK annulé');
+        break;
+      }
+      case 'choisir_benef': {
+        const res = await selectionnerBeneficiaireParDdn(cmd.payload?.ddn || lireDdnSomelogActive(), true);
+        afficher(res.ok ? `Patient ${res.nom || res.ddn} choisi ✔` : `⚠ ${res.raison}`);
+        break;
+      }
+      case 'ajouter_favori': {
+        const ok = cliquerFavoriActes(cmd.payload?.nom || '');
+        if (ok) afficher(`+ ${cmd.payload.nom}`);
+        else afficher(`⚠ Favori « ${cmd.payload?.nom} » introuvable`);
+        setTimeout(() => publierEtatLive(true), 300);
+        break;
+      }
+      case 'suivant_actes': {
+        forcerSuivantActes = true;
+        if (!flux && present('Rechercher un favori')) {
+          const b = plusBas(chercher(/^Suivant/));
+          if (b) cliquer(cliquable(b), true);
+        }
+        break;
+      }
+      case 'choisir_mode': choisirMode(cmd.payload?.choix); break;
+      case 'valider_paiement': validerPaiement(); break;
+      case 'ouvrir_miroir': montrerMiroir(); break;
+      case 'fermer_miroir': miroir = false; dessiner(); break;
+      case 'cliquer_miroir': {
+        const idx = cmd.payload?.index;
+        if (listeMiroir[idx]?.el) {
+          cliquer(cliquable(listeMiroir[idx].el), true);
+          setTimeout(() => rafraichirMiroir(true), 500);
+        }
+        break;
+      }
+      case 'renvoyer_fse': {
+        noter({ pret: Date.now() });
+        afficher('Renvoyée à Somelog ✔');
+        break;
+      }
+      default: break;
+    }
+    publierEtatLive(true);
+  }
+
+  if (typeof GM_addValueChangeListener === 'function') {
+    GM_addValueChangeListener(CLE_CMD_GM, (_n, _a, cmd) => {
+      executerCommande(cmd);
+      Promise.resolve().then(() => tick(true));
+    });
+  }
+
+  /* ---------- Boucle principale réactive (MutationObserver + heartbeat de secours) ---------- */
+  let occupe = false;
+  let dernierPaiement = false;
+  let surActes = false;
+  let surChoixBenef = false;
+  let dernierTick = 0;
+
+  async function tick(force = false) {
+    const now = Date.now();
+    if (!force && now - dernierTick < 90) return;
+    dernierTick = now;
+
+    if (!panneau.isConnected) document.body.appendChild(panneau);
+    surveillerRecap();
+    executerCommande(GM_getValue(CLE_CMD_GM, null));
+
+    const paiementAffiche = pagePaiement() || (!flux && cb > 0 && finVisible());
+    const actesAffiches = present('Rechercher un favori');
+    const benefAffiches = lignesBeneficiaires().length >= 1;
+    if (paiementAffiche !== dernierPaiement || actesAffiches !== surActes || benefAffiches !== surChoixBenef) {
+      dernierPaiement = paiementAffiche;
+      surActes = actesAffiches;
+      surChoixBenef = benefAffiches;
+      dessiner();
+    } else {
+      publierEtatLive(false);
+    }
+
+    if (miroir && Date.now() - dernierMiroir > 1500) rafraichirMiroir();
+    if (!flux || occupe || flux.pause) return;
+    if (!flux.attente && !flux.manuel && Date.now() - flux.debut > DUREE_MAX_MS) {
+      return terminer(resume.validee ? 'FSE validée ✔ (fin manuelle)' : 'Temps dépassé, arrêt');
+    }
+    const etape = ETAPES.find((e) => !flux.faits.includes(e.nom) && e.detecte());
+    if (!etape) {
+      if (!miroir && !flux.attente && !flux.manuel && Date.now() - activite > STUCK_MS) montrerMiroir();
+      return;
+    }
+    miroir = false;
+    activite = Date.now();
+    occupe = true;
+    flux.faits.push(etape.nom);
+    sauver();
+    afficher(`FSE : ${etape.nom}…`);
+    try {
+      etapeEnCours = etape;
+      await etape.action();
+    } catch (e) {
+      if (e instanceof Arret && e.message === PAUSE) {
+        if (flux) { flux.faits = flux.faits.filter((n) => n !== etape.nom); sauver(); }
+      } else {
+        terminer(e instanceof Arret ? '⚠ ' + e.message : 'Erreur : ' + e.message);
+      }
+    }
+    activite = Date.now();
+    occupe = false;
+    publierEtatLive(true);
+    // Enchaîne aussitôt si l'étape suivante est déjà affichée (zéro attente timer !)
+    Promise.resolve().then(() => tick(true));
+  }
+
+  // MutationObserver réveille tick() instantanément dès que Stellair change d'écran (même en onglet arrière-plan !)
+  new MutationObserver(() => { if (!occupe) tick(false); })
+    .observe(document.body, { childList: true, subtree: true });
+  setInterval(() => tick(false), 400);
+
+  /* ---------- Panneau UI compact (reste utilisable aussi sur l'onglet Stellair) ---------- */
+  const panneau = document.createElement('div');
+  panneau.id = 'copilote-stellair';
+  Object.assign(panneau.style, {
+    position: 'fixed', right: '8px', top: '24%', zIndex: 99999, width: '170px',
+    display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px',
+    background: '#fff', border: '2px solid #2e9678', borderRadius: '12px',
+    boxShadow: '0 4px 14px rgba(0,0,0,.18)', font: '13px/1.3 system-ui, sans-serif',
+    maxHeight: '72vh', overflowY: 'auto',
+  });
+
+  let message = '';
+  let reglagesOuverts = false;
+  function afficher(m) { message = m; dessiner(); }
+
+  const bouton = (texte, style, action) => {
+    const b = document.createElement('button');
+    b.textContent = texte;
+    b.style.cssText = style;
+    b.onclick = action;
+    return b;
+  };
+
+  function dessiner() {
+    panneau.replaceChildren();
+    const st = (fond, texte = '#fff', plus = '') => `padding:8px;border:0;border-radius:8px;background:${fond};color:${texte};font-weight:600;cursor:pointer;${plus}`;
+
+    const entete = document.createElement('div');
+    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:700;color:#2e9678;font-size:12px';
+    entete.append('⚡ FSE V2.6', bouton('⚙', 'border:0;background:transparent;cursor:pointer;font-size:14px;padding:0 2px', () => {
+      reglagesOuverts = !reglagesOuverts;
+      dessiner();
+    }));
+    panneau.append(entete);
+
+    const ddnAffichee = resume.ddn || ddnActuelle;
+    const nomAffiche = resume.identite || nomActuel;
+    if (ddnAffichee || nomAffiche) {
+      const concorde = pasDdnActive && ddnAffichee ? pasDdnActive === ddnAffichee : null;
+      const boxId = document.createElement('div');
+      boxId.style.cssText = `font-size:11px;padding:5px 7px;border-radius:8px;white-space:pre-line;font-weight:600;${
+        concorde === false
+          ? 'background:#fdeaea;color:#9c1c1c;border:1px solid #f5b5b5'
+          : 'background:#e8f6ee;color:#1a6d3c;border:1px solid #9dd9b6'
+      }`;
+      boxId.textContent = [
+        `👤 ${nomAffiche || 'Patient sélectionné'}`,
+        ddnAffichee && `Né(e) : ${ddnAffichee}`,
+        concorde === true ? '✅ Concordant Somelog' : concorde === false ? `⚠ Somelog : ${pasDdnActive}` : '',
+      ].filter(Boolean).join('\n');
+      panneau.append(boxId);
+    } else if (pasDdnActive) {
+      const badge = document.createElement('div');
+      badge.textContent = `Cible PAS : ${pasDdnActive}`;
+      badge.style.cssText = 'font-size:11px;padding:3px 6px;border-radius:6px;background:#eef6ff;color:#1d4e89;text-align:center;font-weight:600';
+      panneau.append(badge);
+    }
+
+    if (surChoixBenef && pasDdnActive && (!flux || flux.manuel || flux.pause)) {
+      panneau.append(bouton(`👤 Choisir ${pasDdnActive}`, st('#4287d0', '#fff', 'font-size:12px;padding:6px'), async () => {
+        const res = await selectionnerBeneficiaireParDdn(pasDdnActive, true);
+        afficher(res.ok ? `Patient ${res.nom || res.ddn} choisi ✔` : `⚠ ${res.raison}`);
+      }));
+    }
+
+    if (reglagesOuverts) {
+      const cfg = lireCfg();
+      const box = document.createElement('div');
+      box.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11px;padding:6px;background:#f5f7fa;border-radius:8px';
+      const champ = (label, cle) => {
+        const l = document.createElement('label');
+        l.textContent = label + ' ';
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.step = '200';
+        inp.value = cfg[cle];
+        inp.style.cssText = 'width:62px;padding:2px 4px;border:1px solid #ccc;border-radius:4px';
+        inp.onchange = () => {
+          const n = Math.max(400, parseInt(inp.value, 10) || DEFAUT_CFG[cle]);
+          ecrireCfg({ ...lireCfg(), [cle]: n });
+        };
+        l.append(inp);
+        return l;
+      };
+      const chkAuto = document.createElement('label');
+      const cbAuto = document.createElement('input');
+      cbAuto.type = 'checkbox';
+      cbAuto.checked = cfg.autoBeneficiaire !== false;
+      cbAuto.onchange = () => ecrireCfg({ ...lireCfg(), autoBeneficiaire: cbAuto.checked });
+      chkAuto.append(cbAuto, ' Auto bénéficiaire (DDN)');
+      box.append(chkAuto, champ('ALD max (ms):', 'attenteAldMs'), champ('Actes (ms):', 'stableActesMs'));
+      panneau.append(box);
+    }
+
+    if ((flux && flux.attente) || (!flux && cb > 0 && finVisible())) {
+      const q = document.createElement('div');
+      q.textContent = `Paiement ${eur(cb)} :`;
+      q.style.cssText = 'font-weight:700;color:#222';
+      panneau.append(q);
+      for (const [cle, m] of Object.entries(MODES)) {
+        panneau.append(bouton(m.bouton, st(m.sumup ? '#2a9d5c' : '#4287d0'), () => choisirMode(cle)));
+      }
+      panneau.append(bouton('Plus tard', 'padding:5px;border:1px solid #999;border-radius:8px;background:#fff;color:#333;cursor:pointer', () => choisirMode('plus tard')));
+    }
+
+    if (pagePaiement() && !(flux && !flux.manuel && flux.choix)) {
+      panneau.append(bouton('✔ Valider paiement', st('#2a9d5c'), validerPaiement));
+    }
+
+    if (surActes && flux && !flux.manuel) {
+      panneau.append(bouton('⏭ Suivant maintenant', st('#2e9678'), () => { forcerSuivantActes = true; }));
+    }
+
+    if (!flux) {
+      panneau.append(
+        bouton('▶ FSE', st('#2e9678', '#fff', 'padding:10px'), () => demarrer(false)),
+        bouton('▶ Ici', 'padding:6px;border:1px solid #2e9678;border-radius:8px;background:#fff;color:#2e9678;font-weight:600;cursor:pointer', () => demarrer(true)),
+        bouton('✋ Manuel (pont seul)', 'padding:6px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-weight:600;cursor:pointer', () => demarrer(true, true)),
+      );
+    } else {
+      panneau.append(
+        flux.pause
+          ? bouton('⏵ Reprendre', st('#2a9d5c'), reprendre)
+          : bouton('⏸ Pause', st('#e08a00'), mettreEnPause),
+        bouton('■ Stop', 'padding:4px;border:1px solid #c33;border-radius:8px;background:#fff;color:#c33;cursor:pointer', () => terminer('Arrêté')),
+      );
+    }
+
+    if (cb > 0) {
+      const sumup = document.createElement('div');
+      sumup.textContent = `💳 SumUp : ${eur(cb)}`;
+      sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:700;text-align:center;font-size:13px';
+      panneau.append(sumup);
+    }
+
+    if (miroir) {
+      const tete = document.createElement('div');
+      tete.textContent = listeMiroir.length ? 'Boutons de la page :' : 'Aucun bouton visible';
+      tete.style.cssText = 'font-size:11px;color:#555';
+      panneau.append(tete);
+      listeMiroir.forEach((c, i) => panneau.append(bouton(
+        (c.perso ? '👤 ' : '') + c.t,
+        'padding:5px;border:1px solid #4287d0;border-radius:8px;background:#eef5fd;color:#1a4f8a;font-size:11px;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+        () => { cliquer(cliquable(listeMiroir[i].el), true); setTimeout(() => rafraichirMiroir(true), 500); }
+      )));
+      panneau.append(bouton('Masquer', 'padding:2px;border:0;background:none;color:#4287d0;font-size:11px;cursor:pointer', () => { miroir = false; dessiner(); }));
+    }
+
+    if (resume.total) {
+      const r = document.createElement('div');
+      r.style.cssText = 'font-size:11px;color:#333;border-top:1px solid #ddd;padding-top:4px;white-space:pre-line';
+      r.textContent = [
+        [resume.motif, resume.ald && !/ALD/.test(resume.motif || '') && 'ALD'].filter(Boolean).join(' · '),
+        resume.actes?.length && libelleActes(resume.actes),
+        `Total ${resume.total} | Patient ${resume.patient}`,
+        resume.pret ? '✅ Règlement envoyé à Somelog' : resume.validee ? '✅ FSE sécurisée → Somelog' : 'En cours…',
+      ].filter(Boolean).join('\n');
+      panneau.append(r);
+
+      if (resume.validee) {
+        panneau.append(bouton('↻ Renvoyer à Somelog', 'padding:4px;border:1px solid #ccc;border-radius:6px;background:#fafafa;color:#333;font-size:11px;cursor:pointer', () => {
+          noter({ pret: Date.now() });
+          afficher('Renvoyée à Somelog ✔');
+        }));
+      }
+    }
+
+    if (message) {
+      const m = document.createElement('div');
+      m.textContent = message;
+      m.style.cssText = 'font-size:11px;color:#333';
+      panneau.append(m);
+    }
+
+    publierEtatLive(true);
+  }
+
+  if (flux) message = 'FSE : reprise…';
+  dessiner();
+  document.body.appendChild(panneau);
+})();
