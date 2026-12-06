@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Prescriptions intelligentes (auto-apprentissage)
 // @namespace    copilote-prescriptions-v2
-// @version      2.4
+// @version      2.5
 // @description  Apprend automatiquement tes prescriptions (sans aucune donnée patient) selon tranche d'âge (nourrisson/enfant/adulte) + motif d'appel Somelog + diagnostic, et les suggère en 1 clic sur le côté.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -747,6 +747,7 @@
       background: #2e9678; color: #fff; box-shadow: 0 3px 10px rgba(0,0,0,.22); display: flex; align-items: center; justify-content: center; }
     #copilote-rx .badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px;
       border-radius: 999px; background: #e08a00; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    #copilote-rx .badge[hidden] { display: none; }
     #copilote-rx .panneau { pointer-events: auto; width: min(88vw, 310px); max-height: 58vh; overflow-y: auto;
       background: rgba(255,255,255,.98); border: 2px solid #2e9678; border-radius: 12px;
       box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }

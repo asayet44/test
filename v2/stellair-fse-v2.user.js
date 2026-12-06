@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.7
+// @version      2.8
 // @description  FSE Stellair rapide même en onglet arrière-plan (MutationObserver + réveil auto sur ping/DDN), gestion popup Acte IK, détection ALD+C2S, choix auto bénéficiaire, favoris Actes et télécommande depuis Somelog.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -857,6 +857,10 @@
                 ikTraitePopup = true;
                 remplirEtValiderIk(pasIkActif);
                 afficher(`IK = ${pasIkActif} validé ✔`);
+              } else if (pasIkActif === 0) {
+                ikTraitePopup = true;
+                annulerPopupIk();
+                afficher('0 IK (ignoré) ✔');
               } else {
                 publierEtatLive(true);
               }

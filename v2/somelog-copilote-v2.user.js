@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.10
+// @version      2.11
 // @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile dépliable à côté de 💊, télécommande Stellair toujours accessible (réveil auto), gestion IK visite, zéro freeze CIM-10, cotation (CRS->CRD) + 70%/CB + motif TP. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -214,15 +214,32 @@
     return toutes[0] || '';
   }
 
-  // Lit le nombre d'IK affiché automatiquement en bas de Somelog (null = non détecté, 0 = aucun IK, >0 = nb IK)
+  // Lit le nombre d'IK dans la case <input> à côté du libellé « IK » en bas de Somelog (0 si vide/0, null si absent)
   function lireIkSomelog() {
-    const t = document.body?.innerText || '';
-    const m1 = t.match(/\bIK\s*[:=×x]\s*(\d+)\b/i);
-    if (m1) return parseInt(m1[1], 10);
-    const m2 = t.match(/\b(\d+)\s*IK\b/i);
-    if (m2) return parseInt(m2[1], 10);
-    const m3 = t.match(/\bIK\s*\(\s*(\d+)\s*\)/i);
-    if (m3) return parseInt(m3[1], 10);
+    const racineCompta = zoneCompta() || document;
+    const labelsIk = elementsMot('IK', racineCompta);
+    for (const lbl of labelsIk) {
+      for (let p = lbl.parentElement, h = 0; p && h < 3; p = p.parentElement, h++) {
+        const inputs = [...p.querySelectorAll('input')].filter(
+          (i) => !estCopilote(i) && !['hidden', 'checkbox', 'radio', 'button', 'submit'].includes(i.type)
+        );
+        const apres = inputs.find((i) => lbl.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const champ = apres || (inputs.length === 1 ? inputs[0] : null);
+        if (champ) {
+          const raw = propre(champ.value || '');
+          if (!raw) return 0;
+          const n = parseInt(raw, 10);
+          if (Number.isFinite(n) && n >= 0) return n;
+        }
+      }
+    }
+    const parNom = [...document.querySelectorAll('input')].find(
+      (i) => !estCopilote(i) && /(?:^|_|txt|tb|nb)ik(?:$|_)/i.test((i.id || '') + ' ' + (i.name || ''))
+    );
+    if (parNom) {
+      const raw = propre(parNom.value || '');
+      return raw ? (parseInt(raw, 10) || 0) : 0;
+    }
     return null;
   }
 
@@ -836,7 +853,7 @@
     const manquants = [];
     for (const a of actes) {
       // Les IK sont déjà gérés automatiquement par Somelog : ne jamais tenter de les recoter ni bloquer dessus
-      if (/^IK$/i.test(a.code)) continue;
+      if (/^IK/i.test(a.code)) continue;
       const mods = (a.modificateurs || []).map((m) => pour(m, NaN));
       const prixMods = mods.reduce((t, m) => t + (m && !m.ambigu ? m.prix : 0), 0);
       const o = pour(a.code, a.montant - prixMods);
@@ -1791,7 +1808,7 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = '🧭 Copilote V2.10';
+    titre.textContent = '🧭 Copilote V2.11';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
