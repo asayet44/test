@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.10
-// @description  FSE Stellair rapide (MutationObserver + réveil auto), Acte IK instantané (clique Valider direct sur 0 puis enchaîne Suivant), panneau réductible en bulle ⚡, détection Exonération / AT / ALD+C2S et télécommande depuis Somelog.
+// @version      2.11
+// @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
+// @grant        GM_xmlhttpRequest
+// @connect      api.sumup.com
 // @updateURL    https://raw.githubusercontent.com/asayet44/test/main/v2/stellair-fse-v2.user.js
 // @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/v2/stellair-fse-v2.user.js
 // @run-at       document-idle
@@ -119,6 +121,7 @@
     attenteAldMs: 1800,
     stableActesMs: 1200,
     autoBeneficiaire: true,
+    sumupAuto: true,
   };
   const lireCfg = () => {
     try { return { ...DEFAUT_CFG, ...JSON.parse(localStorage.getItem(CLE_REGLAGES) || '{}') }; }
@@ -140,6 +143,7 @@
   const CLE_FLUX = 'copilote-v2-flux';
   const CLE_CB = 'copilote-v2-cb';
   const CLE_RESUME = 'copilote-v2-resume';
+  const CLE_SUMUP_ETAT = 'copilote-v2-sumup-etat';
 
   const norm = (s) => (s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const visible = (el) => el.getClientRects().length > 0;
@@ -663,6 +667,270 @@
     return false;
   }
 
+  /* ---------- Intégration SumUp Solo (Cloud API : envoi, suivi temps réel, relance & manuel) ---------- */
+  let sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
+  try {
+    const savedSu = JSON.parse(sessionStorage.getItem(CLE_SUMUP_ETAT) || 'null');
+    if (savedSu && savedSu.t && Date.now() - savedSu.t < 20 * 60 * 1000) sumupEtat = savedSu;
+  } catch { /* rien */ }
+
+  let sumupEnvoiEnCours = false;
+  let sumupPollToken = 0;
+
+  const sumupConnecte = () => Boolean(
+    GM_getValue('sumup_cleApi', '')
+    && GM_getValue('sumup_codeMarchand', '')
+    && GM_getValue('sumup_lecteur', '')
+  );
+
+  function majSumupEtat(champs) {
+    sumupEtat = { ...sumupEtat, ...champs, t: Date.now() };
+    try { sessionStorage.setItem(CLE_SUMUP_ETAT, JSON.stringify(sumupEtat)); } catch { /* rien */ }
+    dessiner();
+  }
+
+  function reglageSumUp(cle, question, forcer = false) {
+    let v = forcer ? '' : GM_getValue(cle, '');
+    if (!v) {
+      const def = GM_getValue(cle, '');
+      v = norm(window.prompt(question, def) || '');
+      if (!v) throw new Error(`réglage « ${cle} » manquant`);
+      GM_setValue(cle, v);
+    }
+    return v;
+  }
+
+  function sumupReq(url, corps = null, methodForce = null) {
+    const cle = GM_getValue('sumup_cleApi', '');
+    if (!cle) return Promise.reject(new Error('Clé API SumUp manquante'));
+    const method = methodForce || (corps ? 'POST' : 'GET');
+    return new Promise((ok, ko) => {
+      if (typeof GM_xmlhttpRequest !== 'function') return ko(new Error('GM_xmlhttpRequest indisponible'));
+      GM_xmlhttpRequest({
+        method,
+        url,
+        headers: { Authorization: 'Bearer ' + cle, 'Content-Type': 'application/json' },
+        data: corps ? JSON.stringify(corps) : undefined,
+        timeout: 15000,
+        onload: (r) => {
+          if (r.status >= 200 && r.status < 300) {
+            try { ok(JSON.parse(r.responseText || '{}')); } catch { ok({}); }
+          } else {
+            ko(Object.assign(new Error(`SumUp ${r.status} : ${(r.responseText || '').slice(0, 140)}`), { status: r.status }));
+          }
+        },
+        onerror: () => ko(new Error('SumUp injoignable (réseau)')),
+        ontimeout: () => ko(new Error('SumUp ne répond pas (timeout)')),
+      });
+    });
+  }
+
+  function sumupMerchantUrl(versionApi, chemin) {
+    const marchand = GM_getValue('sumup_codeMarchand', '');
+    return `https://api.sumup.com/${versionApi}/merchants/${encodeURIComponent(marchand)}${chemin}`;
+  }
+
+  async function connecterSumUp(reconfigurer = false) {
+    if (sumupEnvoiEnCours) return;
+    sumupEnvoiEnCours = true;
+    dessiner();
+    try {
+      reglageSumUp('sumup_cleApi', 'Clé API SumUp (sup_sk_…) :', reconfigurer);
+      reglageSumUp('sumup_codeMarchand', 'Code marchand SumUp (M…) :', reconfigurer);
+      reglageSumUp('sumup_appId', 'App ID SumUp affilié (ex. stellair-fse-rapide) :', reconfigurer);
+      reglageSumUp('sumup_cleAffiliee', 'Clé affiliée SumUp :', reconfigurer);
+      const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
+      const items = rep?.items || [];
+      const deja = items.find((r) => r.status === 'paired');
+      if (deja) {
+        GM_setValue('sumup_lecteur', deja.id);
+        GM_setValue('sumup_lecteur_nom', deja.name || 'Solo');
+        afficher(`✔ SumUp Solo « ${deja.name || 'Solo'} » connecté`);
+      } else {
+        const code = norm(window.prompt('Sur le Solo : Connexions → API → Connecter, puis saisis le code affiché :') || '');
+        if (!code) throw new Error('appairage annulé');
+        const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: 'Cabinet' });
+        GM_setValue('sumup_lecteur', cree.id);
+        GM_setValue('sumup_lecteur_nom', cree.name || 'Cabinet');
+        afficher('✔ SumUp Solo appairé et connecté');
+      }
+      majSumupEtat({ statut: 'pret', detail: `Solo ${GM_getValue('sumup_lecteur_nom', 'connecté')} prêt` });
+    } catch (e) {
+      afficher('⚠ SumUp : ' + e.message);
+    }
+    sumupEnvoiEnCours = false;
+    dessiner();
+  }
+
+  async function annulerSumUpSolo(silencieux = false) {
+    if (!sumupConnecte()) return;
+    sumupPollToken++;
+    try {
+      const lecteur = GM_getValue('sumup_lecteur', '');
+      await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteur)}/terminate`), {}, 'POST');
+    } catch { /* terminal peut déjà être libre */ }
+    if (!silencieux) {
+      majSumupEtat({ statut: 'echec', detail: 'Annulé — clique Relancer si besoin' });
+    }
+  }
+
+  function extraireStatutTx(rep, clientTxId, foreignId) {
+    if (!rep) return null;
+    const tester = (obj) => {
+      if (!obj || typeof obj !== 'object') return null;
+      const st = String(obj.status || obj.simple_status || obj.payment_status || '').toUpperCase();
+      if (!st) return null;
+      return { status: st, reason: obj.payment_failure_reason || obj.failure_reason || '' };
+    };
+    if (Array.isArray(rep.items)) {
+      const match = rep.items.find((x) => (clientTxId && x.client_transaction_id === clientTxId)
+        || (foreignId && (x.foreign_transaction_id === foreignId || x.transaction_code === clientTxId)));
+      if (match) return tester(match);
+      return null;
+    }
+    return tester(rep.data || rep);
+  }
+
+  async function suivrePaiementSumUp(clientTxId, foreignId, montant) {
+    const monToken = ++sumupPollToken;
+    const debut = Date.now();
+    const lecteur = GM_getValue('sumup_lecteur', '');
+
+    while (monToken === sumupPollToken && Date.now() - debut < 150000) {
+      await pause(2200);
+      if (monToken !== sumupPollToken) return;
+
+      // 1. Interroge la transaction SumUp par client_transaction_id (puis history en secours)
+      let resTx = null;
+      if (clientTxId) {
+        try {
+          const r = await sumupReq(sumupMerchantUrl('v2.1', `/transactions?client_transaction_id=${encodeURIComponent(clientTxId)}`));
+          resTx = extraireStatutTx(r, clientTxId, foreignId);
+        } catch (e) {
+          // 404 est normal tant que le patient n'a pas encore présenté sa carte
+          if (e?.status && e.status !== 404) {
+            try {
+              const rh = await sumupReq(sumupMerchantUrl('v2.1', '/transactions/history?limit=5'));
+              resTx = extraireStatutTx(rh, clientTxId, foreignId);
+            } catch { /* continue */ }
+          }
+        }
+      } else {
+        try {
+          const rh = await sumupReq(sumupMerchantUrl('v2.1', '/transactions/history?limit=5'));
+          resTx = extraireStatutTx(rh, clientTxId, foreignId);
+        } catch { /* continue */ }
+      }
+
+      if (resTx) {
+        if (/SUCCESS|PAID|APPROVED/.test(resTx.status)) {
+          majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé ✔' });
+          afficher(`✅ SumUp ${eur(montant)} : PAIEMENT RÉUSSI`);
+          return;
+        }
+        if (/FAIL|DECLIN|CANCEL|EXPIRE|ERROR/.test(resTx.status)) {
+          const msg = /CANCEL/.test(resTx.status)
+            ? 'Annulé sur le Solo'
+            : resTx.reason ? `Refusé (${resTx.reason})` : 'Paiement refusé / échoué';
+          majSumupEtat({ statut: 'echec', montant, detail: msg });
+          afficher(`❌ SumUp ${eur(montant)} : ${msg}`);
+          return;
+        }
+      }
+
+      // 2. Lecture état live du lecteur Solo (si dispo) pour rassurer le médecin pendant la saisie PIN
+      try {
+        const stL = await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteur)}/status`));
+        const sData = stL?.data || stL || {};
+        const state = String(sData.state || '').toUpperCase();
+        const act = String(sData.last_activity || '').toUpperCase();
+        if (state === 'OFFLINE') {
+          majSumupEtat({ statut: 'echec', montant, detail: 'Solo hors-ligne (vérifie Wi-Fi/batterie)' });
+          return;
+        }
+        if (/PROCESSING|SELECTING_TIP|WAITING_FOR_PIN/.test(state)) {
+          majSumupEtat({ statut: 'attente', montant, detail: 'Carte lue — traitement / code PIN…' });
+        } else if (state === 'IDLE' && Date.now() - debut > 12000 && !resTx) {
+          // Le terminal est revenu à l'accueil : dernière vérif dans l'historique pour trancher succès vs annulé
+          await pause(1200);
+          try {
+            const rh = await sumupReq(sumupMerchantUrl('v2.1', '/transactions/history?limit=5'));
+            const finTx = extraireStatutTx(rh, clientTxId, foreignId);
+            if (finTx && /SUCCESS|PAID|APPROVED/.test(finTx.status)) {
+              majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé ✔' });
+              afficher(`✅ SumUp ${eur(montant)} : PAIEMENT RÉUSSI`);
+              return;
+            }
+          } catch { /* continue */ }
+          majSumupEtat({ statut: 'echec', montant, detail: 'Terminal revenu à l’accueil (vérifie / relance)' });
+          return;
+        }
+      } catch { /* endpoint status optionnel */ }
+    }
+
+    if (monToken === sumupPollToken && sumupEtat.statut === 'attente') {
+      majSumupEtat({ statut: 'echec', montant, detail: 'Délai dépassé — vérifie le Solo ou relance' });
+    }
+  }
+
+  async function envoyerSumUp(montant, estRelance = false) {
+    const val = Math.round(Number(montant) * 100) / 100;
+    if (!Number.isFinite(val) || val <= 0) return afficher('⚠ Montant SumUp invalide');
+    if (!sumupConnecte()) {
+      majSumupEtat({ statut: 'echec', montant: val, detail: 'SumUp non connecté — clique Connecter' });
+      return afficher('⚠ Connecte d’abord le SumUp Solo');
+    }
+    if (sumupEnvoiEnCours) return;
+    sumupEnvoiEnCours = true;
+    try {
+      // En cas de relance ou si un paiement était encore en attente, libère proprement le Solo avant de renvoyer
+      if (estRelance || sumupEtat.statut === 'attente') {
+        await annulerSumUpSolo(true);
+        await pause(400);
+      }
+      const lecteur = GM_getValue('sumup_lecteur', '');
+      const foreignId = `copilote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      majSumupEtat({ statut: 'attente', montant: val, clientTxId: '', foreignId, detail: 'Envoi au SumUp Solo…' });
+
+      const body = {
+        total_amount: { currency: 'EUR', minor_unit: 2, value: Math.round(val * 100) },
+        description: 'Consultation',
+      };
+      const appId = GM_getValue('sumup_appId', '');
+      const cleAff = GM_getValue('sumup_cleAffiliee', '');
+      if (appId && cleAff) {
+        body.affiliate = { app_id: appId, key: cleAff, foreign_transaction_id: foreignId };
+      }
+
+      const rep = await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteur)}/checkout`), body, 'POST');
+      const clientTxId = rep?.data?.client_transaction_id || rep?.client_transaction_id || '';
+      majSumupEtat({
+        statut: 'attente',
+        montant: val,
+        clientTxId,
+        foreignId,
+        detail: 'Présenter la carte sur le Solo…',
+      });
+      afficher(`💳 ${eur(val)} envoyé au Solo…`);
+      suivrePaiementSumUp(clientTxId, foreignId, val);
+    } catch (e) {
+      majSumupEtat({ statut: 'echec', montant: val, detail: e.message || 'Échec envoi SumUp' });
+      afficher(`⚠ SumUp ${eur(val)} : ${e.message}`);
+    } finally {
+      sumupEnvoiEnCours = false;
+      dessiner();
+    }
+  }
+
+  function demanderMontantSumUpManuel() {
+    const def = sumupEtat.montant > 0 ? String(sumupEtat.montant).replace('.', ',') : (cb > 0 ? String(cb).replace('.', ',') : '');
+    const saisi = window.prompt('Montant à envoyer au SumUp Solo (€) :', def);
+    if (!saisi) return;
+    const n = parseFloat(saisi.replace(/[^\d.,]/g, '').replace(',', '.'));
+    if (!Number.isFinite(n) || n <= 0) return alert('Montant invalide');
+    envoyerSumUp(n, true);
+  }
+
   let dernierEtatPublie = 0;
   function publierEtatLive(force = false) {
     const maintenant = Date.now();
@@ -687,6 +955,14 @@
       motif: resume.motif || motifActuel || '',
       ald: Boolean(resume.ald),
       cb,
+      sumupConnecte: sumupConnecte(),
+      sumupAuto: lireCfg().sumupAuto !== false,
+      sumup: {
+        statut: sumupEtat.statut,
+        montant: sumupEtat.montant,
+        detail: sumupEtat.detail,
+        t: sumupEtat.t,
+      },
       surActes: surPageActes,
       surPopupIk,
       totalActes: totActes,
@@ -983,8 +1259,12 @@
         if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
         cliquer(cliquable(plusBas(chercher('Enregistrer'))));
         noter({ reglement: `Règlement ${mode.nom} enregistré`, paiement: mode.nom, pret: Date.now() });
-        if (mode.sumup) terminer(`FSE ✔ — SumUp : ${eur(cb)}`);
-        else { terminer(`FSE ✔ — ${mode.nom} enregistré`); fixerCb(0); }
+        if (mode.sumup) {
+          terminer(`FSE ✔ — SumUp : ${eur(cb)}`);
+          if (lireCfg().sumupAuto !== false && sumupConnecte() && cb > 0 && sumupEtat.statut !== 'attente') {
+            envoyerSumUp(cb, false);
+          }
+        } else { terminer(`FSE ✔ — ${mode.nom} enregistré`); fixerCb(0); }
       },
     },
   ];
@@ -1006,6 +1286,10 @@
       }
       cliquer(cliquable(plusBas(chercher(/^Ajouter un règlement/)) || stop('« Ajouter un règlement » introuvable')));
       afficher(`${MODES[choix].nom} : enregistrement…`);
+      // Déclenche le SumUp Solo immédiatement au clic CB (le terminal s'allume sans attendre la fin de l'enregistrement Stellair)
+      if (MODES[choix]?.sumup && lireCfg().sumupAuto !== false && sumupConnecte() && cb > 0) {
+        envoyerSumUp(cb, false);
+      }
     } catch (e) {
       terminer('⚠ ' + e.message);
     }
@@ -1089,6 +1373,10 @@
     activite = Date.now();
     noter(ddnActuelle ? { ddn: ddnActuelle, identite: nomActuel } : {}, true);
     fixerCb(0);
+    if (sumupEtat.statut !== 'attente') {
+      sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
+      try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
+    }
     if (ici || (!present('Lire la carte Vitale') && !modaleOuverte())) sauterPages();
     sauver();
     afficher(manuel ? '✋ Manuel : pont actif' : 'FSE V2.3 : en cours…');
@@ -1147,6 +1435,24 @@
       }
       case 'choisir_mode': choisirMode(cmd.payload?.choix); break;
       case 'valider_paiement': validerPaiement(); break;
+      case 'sumup_envoyer': {
+        const m = Number(cmd.payload?.montant) || cb || sumupEtat.montant;
+        if (m > 0) envoyerSumUp(m, Boolean(cmd.payload?.relance));
+        break;
+      }
+      case 'sumup_relancer': {
+        const m = Number(cmd.payload?.montant) || sumupEtat.montant || cb;
+        if (m > 0) envoyerSumUp(m, true);
+        break;
+      }
+      case 'sumup_annuler': annulerSumUpSolo(false); break;
+      case 'sumup_connecter': connecterSumUp(Boolean(cmd.payload?.reconfigurer)); break;
+      case 'sumup_toggle_auto': {
+        const c = lireCfg();
+        ecrireCfg({ ...c, sumupAuto: !(c.sumupAuto !== false) });
+        dessiner();
+        break;
+      }
       case 'ouvrir_miroir': montrerMiroir(); break;
       case 'fermer_miroir': miroir = false; dessiner(); break;
       case 'cliquer_miroir': {
@@ -1380,7 +1686,21 @@
       cbAuto.checked = cfg.autoBeneficiaire !== false;
       cbAuto.onchange = () => ecrireCfg({ ...lireCfg(), autoBeneficiaire: cbAuto.checked });
       chkAuto.append(cbAuto, ' Auto bénéficiaire (DDN)');
-      box.append(chkAuto, champ('ALD max (ms):', 'attenteAldMs'), champ('Actes (ms):', 'stableActesMs'));
+
+      const chkSumup = document.createElement('label');
+      const cbSumup = document.createElement('input');
+      cbSumup.type = 'checkbox';
+      cbSumup.checked = cfg.sumupAuto !== false;
+      cbSumup.onchange = () => { ecrireCfg({ ...lireCfg(), sumupAuto: cbSumup.checked }); dessiner(); };
+      chkSumup.append(cbSumup, ' SumUp API auto (CB)');
+
+      box.append(
+        chkAuto,
+        chkSumup,
+        champ('ALD max (ms):', 'attenteAldMs'),
+        champ('Actes (ms):', 'stableActesMs'),
+        bouton(sumupConnecte() ? '🔗 Reconfigurer SumUp Solo' : '🔗 Connecter SumUp Solo', 'padding:5px;border:1px solid #2f6fd6;border-radius:6px;background:#fff;color:#2f6fd6;font-size:11px;font-weight:600;cursor:pointer', () => connecterSumUp(true)),
+      );
       panneau.append(box);
     }
 
@@ -1418,11 +1738,43 @@
       );
     }
 
-    if (cb > 0) {
-      const sumup = document.createElement('div');
-      sumup.textContent = `💳 SumUp : ${eur(cb)}`;
-      sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:700;text-align:center;font-size:13px';
-      panneau.append(sumup);
+    // Bloc SumUp Solo : état temps réel + relance même somme + montant manuel
+    const montantActif = sumupEtat.montant > 0 ? sumupEtat.montant : cb;
+    if (!sumupConnecte()) {
+      if (cb > 0) {
+        const sumup = document.createElement('div');
+        sumup.textContent = `💳 SumUp : ${eur(cb)}`;
+        sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:700;text-align:center;font-size:13px';
+        panneau.append(sumup);
+      }
+      panneau.append(bouton('🔗 Connecter SumUp Solo', 'padding:5px;border:1px solid #2f6fd6;border-radius:8px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:600;cursor:pointer', () => connecterSumUp(false)));
+    } else {
+      if (sumupEtat.statut === 'attente') {
+        const boxSu = document.createElement('div');
+        boxSu.style.cssText = 'padding:6px;border-radius:8px;background:#fff6e5;color:#7a4c00;border:1px solid #f0c980;font-size:11px;font-weight:700;text-align:center';
+        boxSu.textContent = `⏳ SumUp ${eur(montantActif)}\n${sumupEtat.detail || 'En attente carte…'}`;
+        panneau.append(boxSu);
+        panneau.append(
+          bouton(`🔁 Relancer ${eur(montantActif)}`, st('#2f6fd6', '#fff', 'padding:6px;font-size:12px'), () => envoyerSumUp(montantActif, true)),
+          bouton('✕ Annuler sur le Solo', 'padding:5px;border:1px solid #c33;border-radius:8px;background:#fff;color:#c33;font-size:11px;cursor:pointer', () => annulerSumUpSolo(false)),
+        );
+      } else if (sumupEtat.statut === 'succes') {
+        const boxSu = document.createElement('div');
+        boxSu.style.cssText = 'padding:6px;border-radius:8px;background:#dcfce7;color:#14532d;border:1px solid #86efac;font-size:12px;font-weight:700;text-align:center';
+        boxSu.textContent = `✅ SumUp ${eur(montantActif)} RÉUSSI`;
+        panneau.append(boxSu);
+      } else if (sumupEtat.statut === 'echec') {
+        const boxSu = document.createElement('div');
+        boxSu.style.cssText = 'padding:6px;border-radius:8px;background:#fdeaea;color:#9c1c1c;border:1px solid #f5b5b5;font-size:11px;font-weight:700;text-align:center;white-space:pre-line';
+        boxSu.textContent = `❌ SumUp ${eur(montantActif)}\n${sumupEtat.detail}`;
+        panneau.append(boxSu);
+        if (montantActif > 0) {
+          panneau.append(bouton(`🔁 Relancer ${eur(montantActif)}`, st('#2a9d5c', '#fff', 'padding:7px;font-size:12px'), () => envoyerSumUp(montantActif, true)));
+        }
+      } else if (cb > 0) {
+        panneau.append(bouton(`💳 Envoyer ${eur(cb)} au Solo`, st('#2a9d5c', '#fff', 'padding:7px;font-size:12px'), () => envoyerSumUp(cb, false)));
+      }
+      panneau.append(bouton('💳 SumUp manuel…', 'padding:5px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#1e293b;font-size:11px;font-weight:600;cursor:pointer', demanderMontantSumUpManuel));
     }
 
     if (miroir) {

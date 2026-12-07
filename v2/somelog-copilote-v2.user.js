@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.12
-// @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile dépliable à côté de 💊, télécommande Stellair toujours accessible, gestion IK visite, DC PDS (100 €) + TP Autres auto (20h-8h), TP Exonération & Accident de travail fiabilisés. Ne touche pas aux constantes.
+// @version      2.13
+// @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile, télécommande Stellair + SumUp Solo API (statut temps réel, relance même somme, montant manuel), IK visite, DC PDS (20h-8h), TP Exonération & AT. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -1665,8 +1665,55 @@
         stBox.append(creerBtn('⏭ Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
       }
 
-      // Montant SumUp + choix mode de paiement directement depuis Somelog
-      if (st.cb > 0) {
+      // Montant SumUp + retour temps réel Solo (en attente / réussi / échec) + relance 1-clic + montant manuel
+      const su = st.sumup || { statut: 'inactif', montant: 0, detail: '' };
+      const montantSu = su.montant > 0 ? su.montant : (st.cb > 0 ? st.cb : 0);
+      if (st.sumupConnecte) {
+        if (su.statut === 'attente') {
+          const bAtt = document.createElement('div');
+          bAtt.className = 'btn-cim';
+          bAtt.style.cssText = 'border-radius:7px;text-align:center;font-weight:700;white-space:pre-line';
+          bAtt.textContent = `⏳ SumUp ${eur(montantSu)}\n${su.detail || 'Présenter la carte sur le Solo…'}`;
+          stBox.append(bAtt);
+          const rSu = document.createElement('div');
+          rSu.className = 'ligne-btn';
+          rSu.append(
+            creerBtn(`🔁 Relancer ${eur(montantSu)}`, 'btn-blue', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })),
+            creerBtn('✕ Annuler', 'btn-red', () => envoyerCmdStellair('sumup_annuler')),
+          );
+          stBox.append(rSu);
+        } else if (su.statut === 'succes') {
+          const bOk = document.createElement('div');
+          bOk.className = 'st-sumup';
+          bOk.style.cssText = 'background:#dcfce7;color:#14532d;border:1px solid #86efac';
+          bOk.textContent = `✅ SumUp ${eur(montantSu)} : PAIEMENT RÉUSSI`;
+          stBox.append(bOk);
+        } else if (su.statut === 'echec') {
+          const bKo = document.createElement('div');
+          bKo.className = 'alerte';
+          bKo.textContent = `❌ SumUp ${eur(montantSu)} : ${su.detail || 'Échec / annulé'}`;
+          stBox.append(bKo);
+          if (montantSu > 0) {
+            stBox.append(creerBtn(`🔁 Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
+          }
+        } else if (st.cb > 0) {
+          const sumup = document.createElement('div');
+          sumup.className = 'st-sumup';
+          sumup.textContent = `💳 SumUp : ${eur(st.cb)}`;
+          stBox.append(sumup);
+          stBox.append(creerBtn(`💳 Envoyer ${eur(st.cb)} au Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
+        }
+
+        // Bouton montant manuel SumUp (toujours accessible en 1 clic depuis l'ordinateur / mobile)
+        stBox.append(creerBtn('💳 SumUp manuel…', 'btn-sec', () => {
+          const def = montantSu > 0 ? String(montantSu).replace('.', ',') : '';
+          const saisi = window.prompt('Montant à envoyer au SumUp Solo (€) :', def);
+          if (!saisi) return;
+          const n = parseFloat(saisi.replace(/[^\d.,]/g, '').replace(',', '.'));
+          if (!Number.isFinite(n) || n <= 0) return alert('Montant invalide');
+          envoyerCmdStellair('sumup_envoyer', { montant: n, relance: true });
+        }));
+      } else if (st.cb > 0) {
         const sumup = document.createElement('div');
         sumup.className = 'st-sumup';
         sumup.textContent = `💳 SumUp : ${eur(st.cb)}`;
@@ -1890,7 +1937,7 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = '🧭 Copilote V2.12';
+    titre.textContent = '🧭 Copilote V2.13';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
