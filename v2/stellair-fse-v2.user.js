@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.9
-// @description  FSE Stellair rapide même en onglet arrière-plan (MutationObserver + réveil auto), Acte IK (valide 0 ou N), détection fiable Exonération / Accident du travail / ALD+C2S, choix auto bénéficiaire et télécommande depuis Somelog.
+// @version      2.10
+// @description  FSE Stellair rapide (MutationObserver + réveil auto), Acte IK instantané (clique Valider direct sur 0 puis enchaîne Suivant), panneau réductible en bulle ⚡, détection Exonération / AT / ALD+C2S et télécommande depuis Somelog.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -640,12 +640,15 @@
   function remplirEtValiderIk(valeur) {
     const mod = trouverPopupIk();
     if (!mod) return false;
-    const champ = [...mod.querySelectorAll('input')].find((i) => visible(i) && i.type !== 'checkbox' && i.type !== 'radio');
-    if (champ) {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      if (setter) setter.call(champ, String(valeur));
-      else champ.value = String(valeur);
-      for (const ev of ['input', 'change', 'blur']) champ.dispatchEvent(new Event(ev, { bubbles: true }));
+    // Le 0 est déjà saisi par défaut dans Stellair : on ne touche au champ Nombre que si IK > 0
+    if (valeur > 0) {
+      const champ = [...mod.querySelectorAll('input')].find((i) => visible(i) && i.type !== 'checkbox' && i.type !== 'radio');
+      if (champ) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(champ, String(valeur));
+        else champ.value = String(valeur);
+        for (const ev of ['input', 'change', 'blur']) champ.dispatchEvent(new Event(ev, { bubbles: true }));
+      }
     }
     const bVal = [...mod.querySelectorAll('button, a, [role="button"]')].find((b) => visible(b) && /^Valider$/i.test(norm(b.textContent)));
     if (bVal) { cliquer(bVal, true); return true; }
@@ -892,6 +895,7 @@
         let vu = null;
         let depuis = 0;
         let ikTraitePopup = false;
+        let ikValideAuto = false;
         const pret = () => {
           if (!present('Rechercher un favori')) return true;
           // Ne jamais cliquer Suivant tant que le popup « Acte IK » est ouvert
@@ -899,10 +903,12 @@
             if (!ikTraitePopup) {
               const info = lireInfosSomelogActives();
               pasIkActif = info.ik;
-              if (Number.isFinite(pasIkActif) && pasIkActif >= 0) {
-                ikTraitePopup = true;
-                remplirEtValiderIk(pasIkActif);
-                afficher(pasIkActif > 0 ? `IK = ${pasIkActif} validé ✔` : '0 IK validé ✔');
+              // Par défaut si Somelog ne remonte rien (null) ou 0 -> valide le 0 déjà saisi ; si >0 -> saisit N et valide
+              const valIk = Number.isFinite(pasIkActif) && pasIkActif > 0 ? pasIkActif : 0;
+              ikTraitePopup = true;
+              if (remplirEtValiderIk(valIk)) {
+                ikValideAuto = true;
+                afficher(valIk > 0 ? `IK = ${valIk} validé ✔` : '0 IK validé ✔');
               } else {
                 publierEtatLive(true);
               }
@@ -910,6 +916,8 @@
             depuis = Date.now();
             return false;
           }
+          // Dès que le popup Acte IK vient d'être validé, la cotation est déjà présente -> enchaîne Suivant sans attendre !
+          if (ikValideAuto && (totalActes() || 0) > 0) return true;
           ikTraitePopup = false;
           if (forcerSuivantActes) return true;
           const t = totalActes();
@@ -1232,16 +1240,44 @@
     .observe(document.body, { childList: true, subtree: true });
   setInterval(() => tick(false), 400);
 
-  /* ---------- Panneau UI compact (reste utilisable aussi sur l'onglet Stellair) ---------- */
+  /* ---------- Panneau UI réductible en bulle ⚡ (ne gêne plus le milieu de l'écran) ---------- */
+  const CLE_REPLIE = 'copilote-v2-stellair-replie';
+  const estMobileStellair = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 760;
+  let replie = (() => {
+    try {
+      const saved = localStorage.getItem(CLE_REPLIE);
+      if (saved !== null) return saved === '1';
+    } catch { /* rien */ }
+    return estMobileStellair();
+  })();
+  const fixerReplie = (v) => {
+    replie = v;
+    try { localStorage.setItem(CLE_REPLIE, v ? '1' : '0'); } catch { /* rien */ }
+    dessiner();
+  };
+
   const panneau = document.createElement('div');
   panneau.id = 'copilote-stellair';
-  Object.assign(panneau.style, {
-    position: 'fixed', right: '8px', top: '24%', zIndex: 99999, width: '170px',
-    display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px',
-    background: '#fff', border: '2px solid #2e9678', borderRadius: '12px',
-    boxShadow: '0 4px 14px rgba(0,0,0,.18)', font: '13px/1.3 system-ui, sans-serif',
-    maxHeight: '72vh', overflowY: 'auto',
-  });
+
+  function appliquerStylePanneau() {
+    if (replie) {
+      Object.assign(panneau.style, {
+        position: 'fixed', right: '10px', bottom: '72px', top: 'auto', zIndex: 99999,
+        width: '46px', height: '46px', padding: '0', border: '0', borderRadius: '999px',
+        background: 'transparent', boxShadow: 'none', display: 'flex',
+        flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+        maxHeight: 'none', overflow: 'visible', gap: '0',
+      });
+    } else {
+      Object.assign(panneau.style, {
+        position: 'fixed', right: '10px', bottom: '72px', top: 'auto', zIndex: 99999,
+        width: '190px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '6px',
+        padding: '8px', background: '#fff', border: '2px solid #2e9678', borderRadius: '12px',
+        boxShadow: '0 4px 14px rgba(0,0,0,.2)', font: '13px/1.3 system-ui, sans-serif',
+        maxHeight: '72vh', overflowY: 'auto', alignItems: 'stretch', justifyContent: 'flex-start',
+      });
+    }
+  }
 
   let message = '';
   let reglagesOuverts = false;
@@ -1256,15 +1292,37 @@
   };
 
   function dessiner() {
+    appliquerStylePanneau();
     panneau.replaceChildren();
+
+    if (replie) {
+      const fondBulle = (flux && flux.attente) || (!flux && cb > 0 && finVisible())
+        ? '#e08a00'
+        : flux ? '#2f6fd6' : '#2e9678';
+      const bulle = bouton('⚡', `width:46px;height:46px;border-radius:999px;border:0;background:${fondBulle};color:#fff;font-size:21px;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.26);display:flex;align-items:center;justify-content:center;`, () => fixerReplie(false));
+      bulle.title = `Ouvrir FSE V${VERSION}`;
+      panneau.append(bulle);
+      publierEtatLive(true);
+      return;
+    }
+
     const st = (fond, texte = '#fff', plus = '') => `padding:8px;border:0;border-radius:8px;background:${fond};color:${texte};font-weight:600;cursor:pointer;${plus}`;
 
     const entete = document.createElement('div');
-    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:700;color:#2e9678;font-size:12px';
-    entete.append('⚡ FSE V2.6', bouton('⚙', 'border:0;background:transparent;cursor:pointer;font-size:14px;padding:0 2px', () => {
-      reglagesOuverts = !reglagesOuverts;
-      dessiner();
-    }));
+    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:700;color:#2e9678;font-size:12px;cursor:pointer';
+    const titreEnt = document.createElement('span');
+    titreEnt.textContent = `⚡ FSE V${VERSION}`;
+    titreEnt.onclick = () => fixerReplie(true);
+    const cmds = document.createElement('span');
+    cmds.style.cssText = 'display:flex;gap:4px;align-items:center';
+    cmds.append(
+      bouton('⚙', 'border:0;background:transparent;cursor:pointer;font-size:14px;padding:0 2px', () => {
+        reglagesOuverts = !reglagesOuverts;
+        dessiner();
+      }),
+      bouton('–', 'border:0;background:#eef4f2;color:#2e9678;border-radius:6px;cursor:pointer;font-size:14px;font-weight:700;padding:0 6px', () => fixerReplie(true)),
+    );
+    entete.append(titreEnt, cmds);
     panneau.append(entete);
 
     const ddnAffichee = resume.ddn || ddnActuelle;
