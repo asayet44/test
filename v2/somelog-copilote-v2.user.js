@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.11
-// @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile dépliable à côté de 💊, télécommande Stellair toujours accessible (réveil auto), gestion IK visite, zéro freeze CIM-10, cotation (CRS->CRD) + 70%/CB + motif TP. Ne touche pas aux constantes.
+// @version      2.12
+// @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile dépliable à côté de 💊, télécommande Stellair toujours accessible, gestion IK visite, DC PDS (100 €) + TP Autres auto (20h-8h), TP Exonération & Accident de travail fiabilisés. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -286,6 +286,7 @@
     { cible: 'Roséole', alias: ['roseole', 'exantheme subit'] },
     { cible: 'MNI', alias: ['mni', 'mononucleose', 'mononucleose infectieuse'] },
     { cible: 'Pied main bouche', alias: ['pied main bouche', 'pieds mains bouche', 'syndrome pieds mains bouche'] },
+    { cible: 'Décès (certificat)', alias: ['deces certificat', 'certificat de deces', 'certificat deces', 'constat de deces', 'deces'] },
   ];
 
   const MOTS_VIDES = new Set([
@@ -487,7 +488,11 @@
           etat.diagsAjoutes.add(simple(boutonNom));
           etat.diagsLibelles.add(boutonNom);
           majUI();
-          if (ongletDepart !== 'EXAM') await allerSurOnglet(ongletDepart);
+          if (estDiagDeces(boutonNom) && estHorairePdsNuit() && !etat.dcPdsApplique) {
+            await appliquerCotationDecesPds(ongletDepart === 'EXAM');
+          } else if (ongletDepart !== 'EXAM') {
+            await allerSurOnglet(ongletDepart);
+          }
           return { ok: true, label: boutonNom, detail: 'bouton Somelog' };
         }
       }
@@ -965,37 +970,113 @@
     }) || null;
   }
 
+  function caseAtSomelogCochee() {
+    for (const lbl of elementsMot('AT', document)) {
+      const box = lbl.closest('td, div, label, span')?.querySelector('input[type="checkbox"]');
+      if (box?.checked) return true;
+    }
+    return false;
+  }
+
   function motifTPPourFSE(fse) {
     if (!fse || egal(fse.tiers, 0)) return null; // 100 % patient : pas de tiers payant
     const m = `${fse.motif || ''} ${fse.mode || ''}`;
+    const atDetecte = /\b(AT|MP)\b|accident (?:de|du) travail|maladie professionnelle/i.test(m) || caseAtSomelogCochee();
+    // Accident du travail : toujours prioritaire en 100 % TP (et même si Stellair remonte AT)
+    if (atDetecte && fse.patient <= 0.01) return 'Accident de travail';
     // Tiers payant partiel (reste à payer patient > 0, ex. 70 % + CB) : toujours AMO (ou AMO + AMC)
     if (fse.patient > 0.01) {
       return (fse.amo > 0 && fse.amc > 0) || /AMO\s*\+\s*AMC/i.test(m) ? 'AMO + AMC' : 'AMO';
     }
-    // Tiers payant intégral (patient == 0 €) : motif d'exonération exact sinon AMO + AMC / AMO
+    // Tiers payant intégral (patient == 0 €) : motif exact
     if (fse.ald || /\bALD\b/i.test(m)) return 'ALD';
     if (/\b(C2S|CSS|CMU)\b/i.test(m)) return 'C2S';
     if (/\bAME\b/i.test(m)) return 'AME';
-    if (/\b(AT|MP)\b|accident (?:de|du) travail/i.test(m)) return 'Accident de travail';
+    if (atDetecte) return 'Accident de travail';
     if (/\bMAT\b|maternit[eé]/i.test(m)) return 'Maternité';
-    if (/\bEXO\b/i.test(fse.motif || '')) return 'Exonération';
+    if (/\bEXO\b|exon[eé]r|invalidit[eé]|pension|art(?:icle)?\.?\s*115/i.test(m)) return 'Exonération';
     if ((fse.amo > 0 && fse.amc > 0) || /AMO\s*\+\s*AMC/i.test(m)) return 'AMO + AMC';
+    // 100 % AMO pur sans AMC ni autre motif identifié (ex. exonération validée sur Stellair) -> Exonération
+    if (egal(fse.amo, fse.total, 0.05) && egal(fse.amc, 0, 0.05)) return 'Exonération';
     return 'AMO';
   }
 
-  async function selectionnerMotifTP(fse) {
-    const cible = motifTPPourFSE(fse);
+  async function selectionnerMotifTPParNom(cible) {
     if (!cible) return false;
     await pause(250);
     await attendreServeurLibre(false);
     const sel = selectMotifTP();
     if (!sel) return false;
-    const opt = [...sel.options].find((o) => simple(o.text) === simple(cible));
+    const opt = [...sel.options].find((o) => simple(o.text) === simple(cible))
+      || [...sel.options].find((o) => simple(o.text).startsWith(simple(cible)));
     if (!opt) return false;
     if (sel.value !== opt.value) {
       setValue(sel, opt.value);
       await pause(200);
     }
+    return true;
+  }
+
+  async function selectionnerMotifTP(fse) {
+    return selectionnerMotifTPParNom(motifTPPourFSE(fse));
+  }
+
+  /* =========================================================================
+     RÈGLE CERTIFICAT DE DÉCÈS EN PDS DE NUIT (20h -> 8h) :
+     Cotation « DC PDS » (100 €) + TP (Autres) + Hospitalisation NON
+     ========================================================================= */
+  const estDiagDeces = (libelle) => {
+    const s = simple(libelle);
+    return s.includes('deces') && (s.includes('certificat') || s === 'deces');
+  };
+  const estHorairePdsNuit = () => {
+    const h = new Date().getHours();
+    return h >= 20 || h < 8;
+  };
+
+  async function appliquerCotationDecesPds(revenirExam = false) {
+    if (etat.dcPdsApplique) return true;
+    await attendreServeurLibre(false);
+    await allerSurOnglet('CAT');
+    if (!tuile('CB') && !tuile('TP')) return false;
+
+    if (lireCfg().hospitNon && !hospitEstCochee()) {
+      await cocherHospitNon();
+    }
+
+    // Ajoute DC PDS {100} dans les menus NGAP/CCAM/LOCAL si pas déjà coté
+    if (!dejaCotees().some((c) => /^DC\s*PDS/i.test(c))) {
+      const menus = listesCotation();
+      let trouve = null;
+      for (const [nomMenu, menu] of Object.entries(menus)) {
+        const opts = [...menu.options].slice(1);
+        const match = opts.find((o) => /DC\s*PDS/i.test(o.text) && /\{100(?:[.,]00)?\}/.test(o.text))
+          || opts.find((o) => /DC\s*PDS/i.test(o.text));
+        if (match) { trouve = { menu, opt: match }; break; }
+      }
+      if (trouve) {
+        setValue(trouve.menu, trouve.opt.value);
+        await attendreStable(900, 3500);
+      } else {
+        etat.alerteCompta = 'Acte « DC PDS » introuvable dans les menus Somelog';
+      }
+    }
+
+    // Applique TP 100 % + motif « Autres »
+    if (!reglementSaisiDansPAS()) {
+      const tTp = tuile('TP');
+      if (tTp) {
+        tTp.click();
+        await pause(350);
+      }
+    }
+    await selectionnerMotifTPParNom('Autres');
+
+    etat.dcPdsApplique = true;
+    etat.comptaOk = true;
+    etat.diagStatut = '🕊 DC PDS (100 €) + TP (Autres) appliqué ✔';
+    if (revenirExam) await allerSurOnglet('EXAM');
+    majUI();
     return true;
   }
 
@@ -1211,6 +1292,7 @@
       catEnAttente: '',
       hospitCochee: false,
       comptaOk: false,
+      dcPdsApplique: false,
       fseAppliquee: null,
       fseApercu: null,
       alerteDdn: null,
@@ -1808,7 +1890,7 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = '🧭 Copilote V2.11';
+    titre.textContent = '🧭 Copilote V2.12';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -1884,6 +1966,10 @@
     const t = propre(e.target.textContent);
     if (['ATCD', 'EXAM', 'CAT'].includes(t) && !e.target.children.length) {
       etat.dernierOnglet = t;
+    }
+    // Déclenche aussi DC PDS (100 €) + TP (Autres) si le médecin clique manuellement « Décès (certificat) » entre 20h et 8h
+    if (estDiagDeces(t) && estHorairePdsNuit() && !etat.dcPdsApplique) {
+      setTimeout(() => { enFileServeur(() => appliquerCotationDecesPds(true)); }, 700);
     }
     setTimeout(() => { verifierChangementFiche(); majUI(); }, 250);
   }, true);

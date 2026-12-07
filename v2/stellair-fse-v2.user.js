@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.8
-// @description  FSE Stellair rapide même en onglet arrière-plan (MutationObserver + réveil auto sur ping/DDN), gestion popup Acte IK, détection ALD+C2S, choix auto bénéficiaire, favoris Actes et télécommande depuis Somelog.
+// @version      2.9
+// @description  FSE Stellair rapide même en onglet arrière-plan (MutationObserver + réveil auto), Acte IK (valide 0 ou N), détection fiable Exonération / Accident du travail / ALD+C2S, choix auto bénéficiaire et télécommande depuis Somelog.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -445,14 +445,52 @@
 
   function lireMotifRecap(texte) {
     const t = texte || '';
-    if (/soins en rapport avec une ALD|exon[eé]ration\s*:?\s*ALD\b/i.test(t)) return 'ALD';
-    if (/\b(C2S|CSS)\b|compl[eé]mentaire sant[eé] solidaire/i.test(t)) return 'C2S';
-    if (/\bAME\b|aide m[eé]dicale d['’][eé]tat/i.test(t)) return 'AME';
-    if (/accident (?:du|de) travail|\bAT\/MP\b/i.test(t)) return 'AT';
-    if (/assurance maternit[eé]|exon[eé]ration\s*:?\s*maternit[eé]/i.test(t)) return 'MAT';
-    // Ne JAMAIS déduire EXO du mot générique « Exonération » (qui est un titre de rubrique sur toutes les FSE) :
-    // EXO vient uniquement de la pastille exacte « EXO » lue par lireMotifs().
-    return '';
+    const trouves = new Set();
+    if (/soins en rapport avec une ALD|exon[eé]ration\s*:?\s*ALD\b/i.test(t)) trouves.add('ALD');
+    if (/\b(C2S|CSS)\b|compl[eé]mentaire sant[eé] solidaire/i.test(t)) trouves.add('C2S');
+    if (/\bAME\b|aide m[eé]dicale d['’][eé]tat/i.test(t)) trouves.add('AME');
+    if (/accident (?:du|de) travail|maladie professionnelle|\bAT\/MP\b/i.test(t)) trouves.add('AT');
+    if (/assurance maternit[eé]|exon[eé]ration\s*:?\s*maternit[eé]/i.test(t)) trouves.add('MAT');
+    // Détecte une vraie valeur d'exonération (jamais le simple titre de rubrique « Exonération » suivi de « Aucune / Pas d'exonération / Non »)
+    const mExo = t.match(/exon[eé]ration(?:\s+du\s+ticket\s+mod[eé]rateur)?\s*[:\-]\s*([^\n]{2,80})/i);
+    if (mExo && !/^(aucun|pas d|non\b|sans\b|0\b|n[eé]ant)/i.test(norm(mExo[1]))) {
+      const val = norm(mExo[1]);
+      if (/ALD/i.test(val)) trouves.add('ALD');
+      else if (/maternit/i.test(val)) trouves.add('MAT');
+      else if (/accident.*travail|maladie prof|\bAT\b/i.test(val)) trouves.add('AT');
+      else trouves.add('EXO');
+    }
+    if (/\b(invalidit[eé]|pension(?:n[eé])?|art(?:icle)?\.?\s*115|soins particuliers exon[eé]r[eé]s|victime d['’]attentat|fsv|aspa)\b/i.test(t)) {
+      trouves.add('EXO');
+    }
+    return [...trouves].join('+');
+  }
+
+  // Lit la nature de prise en charge / exonération cochée sur la page « Prise en charge »
+  function lirePriseEnChargeSelectionnee() {
+    if (!present('Nature de prise en charge')) return '';
+    const trouves = new Set();
+    const textesCoches = [];
+    for (const inp of document.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked, [role="radio"][aria-checked="true"]')) {
+      if (inp.closest('#copilote-stellair') || !visible(inp)) continue;
+      const lbl = inp.closest('label') || inp.parentElement;
+      const t = norm(lbl?.textContent || '');
+      if (t && t.length < 120) textesCoches.push(t);
+    }
+    for (const sel of document.querySelectorAll('select')) {
+      if (sel.closest('#copilote-stellair') || !visible(sel)) continue;
+      const t = norm(sel.selectedOptions?.[0]?.textContent || '');
+      if (t) textesCoches.push(t);
+    }
+    const joint = textesCoches.join(' | ');
+    if (/accident (?:du|de) travail|maladie professionnelle|\bAT\/MP\b|\bAT\b/i.test(joint)) trouves.add('AT');
+    if (/maternit[eé]/i.test(joint)) trouves.add('MAT');
+    if (/\bALD\b/i.test(joint)) trouves.add('ALD');
+    if (/(exon[eé]r|invalidit[eé]|pension|art(?:icle)?\.?\s*115|soins particuliers)/i.test(joint)
+      && !/pas d['’]exon[eé]ration|sans exon[eé]ration|aucune exon[eé]ration/i.test(joint)) {
+      trouves.add('EXO');
+    }
+    return [...trouves].join('+');
   }
 
   function lireRecap(texte) {
@@ -671,9 +709,11 @@
     if (pasDdn !== pasDdnActive) { pasDdnActive = pasDdn; dessiner(); }
 
     const motif = lireMotifs();
-    if (motif && motif !== motifActuel) {
-      motifActuel = motif;
-      if (resume.t || flux) noter({ motif });
+    const pec = lirePriseEnChargeSelectionnee();
+    const combine = [...new Set(`${motifActuel}+${motif}+${pec}`.split('+').filter(Boolean))].join('+');
+    if (combine && combine !== motifActuel) {
+      motifActuel = combine;
+      if (resume.t || flux) noter({ motif: combine });
     }
     const id = lireIdentitePatient();
     if (id.ddn && (id.ddn !== ddnActuelle || (id.nom && id.nom !== nomActuel))) {
@@ -827,6 +867,12 @@
           afficher('ALD cochée ✔');
           noter({ ald: true });
         }
+        const pec = lirePriseEnChargeSelectionnee();
+        if (pec) {
+          const fusion = [...new Set(`${motifActuel}+${pec}`.split('+').filter(Boolean))].join('+');
+          motifActuel = fusion;
+          noter({ motif: fusion });
+        }
         await suivant();
       },
     },
@@ -853,14 +899,10 @@
             if (!ikTraitePopup) {
               const info = lireInfosSomelogActives();
               pasIkActif = info.ik;
-              if (Number.isFinite(pasIkActif) && pasIkActif > 0) {
+              if (Number.isFinite(pasIkActif) && pasIkActif >= 0) {
                 ikTraitePopup = true;
                 remplirEtValiderIk(pasIkActif);
-                afficher(`IK = ${pasIkActif} validé ✔`);
-              } else if (pasIkActif === 0) {
-                ikTraitePopup = true;
-                annulerPopupIk();
-                afficher('0 IK (ignoré) ✔');
+                afficher(pasIkActif > 0 ? `IK = ${pasIkActif} validé ✔` : '0 IK validé ✔');
               } else {
                 publierEtatLive(true);
               }
