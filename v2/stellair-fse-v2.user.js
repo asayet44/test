@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.12
+// @version      2.13
 // @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -733,6 +733,37 @@
     return `https://api.sumup.com/${versionApi}/merchants/${encodeURIComponent(marchand)}${chemin}`;
   }
 
+  async function choisirOuAppairerLecteur() {
+    const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
+    const paired = (rep?.items || []).filter((r) => r.status === 'paired');
+    const actuel = getSumUpVal('lecteur');
+
+    const listeTxt = paired.length
+      ? 'Lecteurs déjà appairés sur ton compte SumUp :\n'
+        + paired.map((r, i) => `${i + 1}. ${r.name || 'Solo'} (${r.id})${r.id === actuel ? '  ← actuel' : ''}`).join('\n')
+        + '\n\nTape le numéro (1, 2…) pour en choisir un, OU tape le CODE affiché sur le NOUVEAU Solo (Connexions → API → Connecter) :'
+      : 'Sur le Solo : Connexions → API → Connecter, puis saisis le code affiché :';
+
+    const choix = norm(window.prompt(listeTxt, paired.length === 1 ? '1' : '') || '');
+    if (!choix) throw new Error('sélection lecteur annulée');
+
+    const idx = /^\d+$/.test(choix) ? parseInt(choix, 10) - 1 : -1;
+    if (idx >= 0 && idx < paired.length) {
+      const r = paired[idx];
+      setSumUpVal('lecteur', r.id);
+      setSumUpVal('lecteur_nom', r.name || 'Solo');
+      afficher(`✔ SumUp Solo « ${r.name || 'Solo'} » sélectionné`);
+      return;
+    }
+
+    // Sinon : code d'appairage d'un nouveau Solo
+    const nom = norm(window.prompt('Nom de ce lecteur Solo (ex. Cabinet, Visite, Solo 2) :', `Solo ${paired.length + 1}`) || '') || 'Solo';
+    const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: choix.toUpperCase(), name: nom });
+    setSumUpVal('lecteur', cree.id);
+    setSumUpVal('lecteur_nom', cree.name || nom);
+    afficher(`✔ Nouveau Solo « ${cree.name || nom} » appairé`);
+  }
+
   async function connecterSumUp(reconfigurer = false) {
     if (sumupEnvoiEnCours) return;
     sumupEnvoiEnCours = true;
@@ -742,29 +773,32 @@
       const premier = reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) — ou colle directement le bloc JSON des Valeurs :', reconfigurer);
       if (premier.startsWith('{')) {
         const obj = JSON.parse(premier);
-        for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee', 'lecteur']) {
+        for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee']) {
           if (obj[k]) setSumUpVal(k, String(obj[k]).trim());
         }
+        if (obj.lecteur && !reconfigurer) setSumUpVal('lecteur', String(obj.lecteur).trim());
       }
       reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) :', false);
       reglageSumUp('codeMarchand', 'Code marchand SumUp (M…) :', reconfigurer && !premier.startsWith('{'));
       reglageSumUp('appId', 'App ID SumUp affilié (ex. stellair-fse-rapide) :', reconfigurer && !premier.startsWith('{'));
       reglageSumUp('cleAffiliee', 'Clé affiliée SumUp :', reconfigurer && !premier.startsWith('{'));
-      const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
-      const items = rep?.items || [];
-      const deja = items.find((r) => r.status === 'paired');
-      if (deja) {
-        setSumUpVal('lecteur', deja.id);
-        setSumUpVal('lecteur_nom', deja.name || 'Solo');
-        afficher(`✔ SumUp Solo « ${deja.name || 'Solo'} » connecté`);
-      } else {
-        const code = norm(window.prompt('Sur le Solo : Connexions → API → Connecter, puis saisis le code affiché :') || '');
-        if (!code) throw new Error('appairage annulé');
-        const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: 'Cabinet' });
-        setSumUpVal('lecteur', cree.id);
-        setSumUpVal('lecteur_nom', cree.name || 'Cabinet');
-        afficher('✔ SumUp Solo appairé et connecté');
-      }
+
+      await choisirOuAppairerLecteur();
+      majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
+    } catch (e) {
+      afficher('⚠ SumUp : ' + e.message);
+    }
+    sumupEnvoiEnCours = false;
+    dessiner();
+  }
+
+  async function changerLecteurSumUp() {
+    if (sumupEnvoiEnCours) return;
+    if (!getSumUpVal('cleApi') || !getSumUpVal('codeMarchand')) return connecterSumUp(false);
+    sumupEnvoiEnCours = true;
+    dessiner();
+    try {
+      await choisirOuAppairerLecteur();
       majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
     } catch (e) {
       afficher('⚠ SumUp : ' + e.message);
@@ -1710,7 +1744,12 @@
         chkSumup,
         champ('ALD max (ms):', 'attenteAldMs'),
         champ('Actes (ms):', 'stableActesMs'),
-        bouton(sumupConnecte() ? '🔗 Reconfigurer SumUp Solo' : '🔗 Connecter SumUp Solo', 'padding:5px;border:1px solid #2f6fd6;border-radius:6px;background:#fff;color:#2f6fd6;font-size:11px;font-weight:600;cursor:pointer', () => connecterSumUp(true)),
+        bouton(
+          sumupConnecte() ? `🔄 Changer de Solo (${getSumUpVal('lecteur_nom') || 'actif'})` : '🔗 Connecter SumUp Solo',
+          'padding:5px;border:1px solid #2e9678;border-radius:6px;background:#eef6f2;color:#1a6d3c;font-size:11px;font-weight:600;cursor:pointer',
+          () => (sumupConnecte() ? changerLecteurSumUp() : connecterSumUp(false))
+        ),
+        bouton('⚙ Modifier clés API SumUp', 'padding:4px;border:1px solid #ccc;border-radius:6px;background:#fff;color:#445;font-size:11px;cursor:pointer', () => connecterSumUp(true)),
       );
       panneau.append(box);
     }
