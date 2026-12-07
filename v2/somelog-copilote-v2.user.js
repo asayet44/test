@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.14
-// @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile, télécommande Stellair + SumUp Solo API (statut temps réel, relance même somme, montant manuel), IK visite, DC PDS (20h-8h), TP Exonération & AT. Ne touche pas aux constantes.
+// @version      2.15
+// @description  Checklist anti-oubli, dispatch dictée Mac + Android, cockpit & déblocage Stellair en direct (droits patient, favoris auto, miroir cases/boutons), calculette SumUp Solo API, IK visite, DC PDS (20h-8h), TP Exonération & AT. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -34,6 +34,7 @@
     hospitNon: true,
     stellairAuto: true,
     dispatchDicteeAuto: true,
+    popupBlocageAuto: true,
     exigerDiag: true,
     exigerExam: true,
     exigerCompta: true,
@@ -1074,7 +1075,7 @@
 
     etat.dcPdsApplique = true;
     etat.comptaOk = true;
-    etat.diagStatut = '🕊 DC PDS (100 €) + TP (Autres) appliqué ✔';
+    etat.diagStatut = 'DC PDS (100 €) + TP (Autres) appliqué';
     if (revenirExam) await allerSurOnglet('EXAM');
     majUI();
     return true;
@@ -1425,68 +1426,137 @@
   }
 
   /* =========================================================================
-     INTERFACE UNIQUE : BANDEAU COPILOTE V2.3 (haut-droit, ne chevauche rien)
+     INTERFACE SOBRE V2.15 : PANNEAU COPILOTE + CALCULETTE SUMUP + COCKPIT STELLAIR
      ========================================================================= */
   const css = document.createElement('style');
   css.textContent = `
-    #copilote-pas { position: fixed; top: 56px; right: 10px; z-index: 99998; width: 272px;
-      background: rgba(255,255,255,.98); border: 2px solid #2e9678; border-radius: 12px;
-      box-shadow: 0 6px 20px rgba(0,0,0,.16); font: 13px/1.3 system-ui, sans-serif; color: #1d2a3a;
-      overflow: hidden; }
+    #copilote-pas { position: fixed; top: 56px; right: 10px; z-index: 99998; width: 276px;
+      background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(15,23,42,.12); font: 12.5px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a; overflow: hidden; }
     #copilote-pas.replie { width: auto; }
     #copilote-pas .tete { display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      padding: 6px 10px; background: #2e9678; color: #fff; font-weight: 700; cursor: pointer; user-select: none; }
-    #copilote-pas .tete button { border: 0; background: rgba(255,255,255,.2); color: #fff; border-radius: 6px;
-      padding: 2px 6px; cursor: pointer; font-size: 12px; }
-    #copilote-pas .corps { padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; max-height: 78vh; overflow-y: auto; }
+      padding: 7px 10px; background: #0f172a; color: #f8fafc; font-weight: 600; cursor: pointer; user-select: none; }
+    #copilote-pas .tete-titre { display: flex; align-items: center; gap: 6px; font-size: 12.5px; letter-spacing: .1px; }
+    #copilote-pas .tete-ver { font-size: 10.5px; font-weight: 500; color: #94a3b8; }
+    #copilote-pas .tete button { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.08); color: #e2e8f0;
+      border-radius: 5px; padding: 2px 7px; cursor: pointer; font-size: 11px; font-weight: 500; }
+    #copilote-pas .tete button:hover { background: rgba(255,255,255,.16); }
+    #copilote-pas .corps { padding: 8px 9px; display: flex; flex-direction: column; gap: 7px; max-height: 78vh; overflow-y: auto; }
     #copilote-pas.replie .corps { display: none; }
+    #copilote-pas .dot { display: inline-block; width: 7px; height: 7px; border-radius: 999px; flex: 0 0 auto; }
+    #copilote-pas .dot-ok { background: #16a34a; }
+    #copilote-pas .dot-warn { background: #d97706; }
+    #copilote-pas .dot-err { background: #dc2626; }
+    #copilote-pas .dot-off { background: #94a3b8; }
     #copilote-pas .grille { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
-    #copilote-pas .voyant { text-align: center; padding: 4px 2px; border-radius: 7px; font-size: 11px; font-weight: 600;
-      background: #eef1f6; color: #667; cursor: pointer; border: 1px solid transparent; }
-    #copilote-pas .voyant.ok { background: #e2f5ea; color: #1a6d3c; border-color: #9dd9b6; }
-    #copilote-pas .voyant.err { background: #fdeaea; color: #b42318; border-color: #f3b1b1; }
-    #copilote-pas .st-box { padding: 7px 8px; border-radius: 9px; background: #f4f8fb; border: 1px solid #d3e2ef;
-      display: flex; flex-direction: column; gap: 5px; }
-    #copilote-pas .st-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; color: #1d4e89; }
-    #copilote-pas .st-msg { font-size: 11px; color: #334; }
-    #copilote-pas .st-favs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-    #copilote-pas .st-fav { border: 1px solid #8eb8e5; background: #fff; color: #1a4f8a; border-radius: 7px;
-      padding: 5px 6px; font-size: 11px; font-weight: 600; cursor: pointer; text-align: left;
+    #copilote-pas .voyant { text-align: center; padding: 4px 2px; border-radius: 6px; font-size: 10.5px; font-weight: 600;
+      background: #f1f5f9; color: #64748b; cursor: pointer; border: 1px solid #e2e8f0; }
+    #copilote-pas .voyant.ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+    #copilote-pas .voyant.err { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+    #copilote-pas .st-box { padding: 8px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0;
+      display: flex; flex-direction: column; gap: 6px; }
+    #copilote-pas .st-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: #0f172a; }
+    #copilote-pas .st-head-l { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #copilote-pas .st-act { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 5px;
+      padding: 2px 6px; font-size: 10.5px; font-weight: 600; cursor: pointer; }
+    #copilote-pas .st-act:hover { background: #f1f5f9; }
+    #copilote-pas .st-act.actif { background: #0f766e; color: #fff; border-color: #0f766e; }
+    #copilote-pas .st-msg { font-size: 11px; color: #475569; }
+    #copilote-pas .st-card-id { padding: 6px 8px; border-radius: 6px; background: #fff; border: 1px solid #e2e8f0;
+      display: flex; flex-direction: column; gap: 4px; }
+    #copilote-pas .st-card-id.err { background: #fef2f2; border-color: #fecaca; }
+    #copilote-pas .st-id-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11.5px; font-weight: 600; color: #0f172a; }
+    #copilote-pas .st-id-ddn { font-size: 11px; font-weight: 500; color: #475569; white-space: nowrap; }
+    #copilote-pas .st-id-meta { font-size: 10.5px; color: #475569; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .cp-droits { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cp-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: .2px; border: 1px solid transparent; }
+    .cp-chip-ald { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; }
+    .cp-chip-c2s { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+    .cp-chip-at { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .cp-chip-ame { background: #ccfbf1; color: #115e59; border-color: #99f6e4; }
+    .cp-chip-mat { background: #fce7f3; color: #9d174d; border-color: #fbcfe8; }
+    .cp-chip-exo { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+    .cp-chip-amc { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .cp-chip-ok { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+    .cp-chip-err { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+    #copilote-pas .st-auto-bar { display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      padding: 4px 7px; border-radius: 6px; background: #f0fdfa; border: 1px solid #99f6e4; font-size: 11px; color: #115e59; font-weight: 600; }
+    #copilote-pas .st-auto-bar button { border: 0; background: transparent; color: #0f766e; cursor: pointer; font-weight: 700; padding: 0 3px; font-size: 12px; }
+    .cp-fav-list { display: flex; flex-direction: column; gap: 4px; }
+    .cp-fav-row { display: flex; gap: 4px; align-items: stretch; }
+    .cp-fav-btn { flex: 1; min-width: 0; border: 1px solid #cbd5e1; background: #fff; color: #0f172a; border-radius: 6px;
+      padding: 5px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer; text-align: left;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #copilote-pas .st-fav:hover { background: #e8f2fc; }
-    #copilote-pas .st-sumup { padding: 5px 7px; border-radius: 7px; background: #e2f5ea; color: #1a6d3c;
-      font-weight: 700; text-align: center; font-size: 12px; }
-    #copilote-pas .st-id-ok { padding: 5px 7px; border-radius: 7px; background: #e8f6ee; color: #1a6d3c;
-      border: 1px solid #9dd9b6; font-size: 11px; font-weight: 600; white-space: pre-line; }
-    #copilote-pas .alerte { padding: 6px 8px; border-radius: 8px; font-size: 12px; background: #fdeaea; color: #9c1c1c;
-      border: 1px solid #f5b5b5; display: flex; flex-direction: column; gap: 5px; white-space: pre-line; }
-    #copilote-pas .info { padding: 5px 8px; border-radius: 8px; font-size: 11px; background: #eef6ff; color: #1d4e89; white-space: pre-line; }
-    #copilote-pas .btn { border: 0; border-radius: 8px; padding: 7px 9px; font: inherit; font-weight: 600; cursor: pointer; text-align: center; }
-    #copilote-pas .btn-ok { background: #2e9e5b; color: #fff; }
-    #copilote-pas .btn-blue { background: #2f6fd6; color: #fff; }
-    #copilote-pas .btn-warn { background: #e08a00; color: #fff; }
-    #copilote-pas .btn-red { background: #fff; color: #c33; border: 1px solid #c33; }
-    #copilote-pas .btn-sec { background: #eef1f6; color: #1d2a3a; font-size: 12px; padding: 5px 8px; text-align: left; }
-    #copilote-pas .btn-cim { background: #fff6e5; color: #7a4c00; border: 1px solid #f0c980; font-size: 11px; padding: 5px 7px; text-align: left; }
-    #copilote-pas .btn-mac { background: #2f6fd6; color: #fff; font-size: 12px; padding: 5px 8px; text-align: left; }
+    .cp-fav-btn:hover { background: #f0fdfa; border-color: #5eead4; color: #0f766e; }
+    .cp-fav-auto { flex: 0 0 auto; border: 1px solid #cbd5e1; background: #f8fafc; color: #64748b; border-radius: 6px;
+      padding: 0 7px; font-size: 10px; font-weight: 600; cursor: pointer; }
+    .cp-fav-auto:hover { border-color: #0f766e; color: #0f766e; }
+    .cp-fav-auto.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+    #copilote-pas .st-sumup { padding: 6px 8px; border-radius: 6px; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;
+      font-weight: 600; text-align: center; font-size: 11.5px; }
+    #copilote-pas .st-sumup-wait { padding: 6px 8px; border-radius: 6px; background: #fffbeb; color: #92400e; border: 1px solid #fde68a;
+      font-weight: 600; text-align: center; font-size: 11.5px; white-space: pre-line; }
+    #copilote-pas .alerte { padding: 6px 8px; border-radius: 6px; font-size: 11.5px; background: #fef2f2; color: #991b1b;
+      border: 1px solid #fecaca; display: flex; flex-direction: column; gap: 5px; white-space: pre-line; }
+    #copilote-pas .blocage { padding: 7px 8px; border-radius: 6px; font-size: 11.5px; background: #fffbeb; color: #92400e;
+      border: 1px solid #fcd34d; display: flex; flex-direction: column; gap: 5px; }
+    #copilote-pas .info { padding: 5px 8px; border-radius: 6px; font-size: 11px; background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; white-space: pre-line; }
+    #copilote-pas .btn { border: 1px solid transparent; border-radius: 6px; padding: 6px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: center; }
+    #copilote-pas .btn-ok { background: #0f766e; color: #fff; }
+    #copilote-pas .btn-ok:hover { background: #115e59; }
+    #copilote-pas .btn-blue { background: #1e293b; color: #fff; }
+    #copilote-pas .btn-blue:hover { background: #0f172a; }
+    #copilote-pas .btn-warn { background: #d97706; color: #fff; }
+    #copilote-pas .btn-red { background: #fff; color: #b91c1c; border-color: #fca5a5; }
+    #copilote-pas .btn-sec { background: #fff; color: #1e293b; border-color: #cbd5e1; font-size: 11.5px; padding: 5px 8px; text-align: left; }
+    #copilote-pas .btn-sec:hover { background: #f1f5f9; }
+    #copilote-pas .btn-cim { background: #fffbeb; color: #78350f; border-color: #fde68a; font-size: 11px; padding: 5px 7px; text-align: left; }
+    #copilote-pas .btn-mac { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; font-size: 11.5px; padding: 5px 8px; text-align: left; }
     #copilote-pas .ligne-btn { display: flex; gap: 5px; }
     #copilote-pas .ligne-btn button { flex: 1; }
-    #copilote-pas .cfg { display: flex; flex-direction: column; gap: 5px; padding: 6px; background: #f6f8fa; border-radius: 8px; font-size: 12px; }
-    #copilote-pas .cfg label { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    /* Mode mobile : bulle ronde 48×48 à côté de 💊 quand replié, panneau complet identique au Mac quand déplié */
+    #copilote-pas .cfg { display: flex; flex-direction: column; gap: 5px; padding: 7px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; font-size: 11.5px; }
+    #copilote-pas .cfg label { display: flex; justify-content: space-between; align-items: center; gap: 6px; color: #334155; }
+    /* Mode mobile : bulle sobre 48×48 à côté du bouton ordonnances quand replié */
     #copilote-pas .bulle-mob { display: none; position: relative; width: 48px; height: 48px; border: 0; border-radius: 999px;
-      background: #2e9678; color: #fff; font-size: 21px; cursor: pointer; align-items: center; justify-content: center;
-      box-shadow: 0 3px 10px rgba(0,0,0,.24); }
-    #copilote-pas .bulle-mob .badge-mob { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px;
-      border-radius: 999px; background: #e08a00; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+      background: #0f766e; color: #fff; font-size: 11.5px; font-weight: 700; letter-spacing: .4px; cursor: pointer;
+      align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(15,23,42,.26); }
+    #copilote-pas .bulle-mob .badge-mob { position: absolute; top: -3px; right: -3px; min-width: 18px; height: 18px; padding: 0 4px;
+      border-radius: 999px; background: #d97706; color: #fff; font-size: 10.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
     #copilote-pas .bulle-mob .badge-mob.ok { background: #16a34a; }
     #copilote-pas .bulle-mob .badge-mob.err { background: #dc2626; }
-    #copilote-pas.mobile { top: auto; left: auto; right: 10px; bottom: 282px; width: min(92vw, 310px); border-radius: 12px; }
+    #copilote-pas.mobile { top: auto; left: auto; right: 10px; bottom: 282px; width: min(92vw, 314px); border-radius: 10px; }
     #copilote-pas.mobile.replie { right: 66px; bottom: 225px; width: 48px; height: 48px; border: 0; background: transparent;
       box-shadow: none; overflow: visible; }
     #copilote-pas.mobile.replie .tete { display: none; }
     #copilote-pas.mobile.replie .bulle-mob { display: flex; }
     #copilote-pas.mobile .corps { max-height: 62vh; }
+    /* Modales partagées (Cockpit Stellair & Calculette SumUp) */
+    .cp-backdrop { position: fixed; inset: 0; z-index: 2147483630; background: rgba(15,23,42,.45);
+      display: flex; align-items: center; justify-content: center; padding: 12px;
+      font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; }
+    .cp-modal { width: min(94vw, 384px); max-height: 86vh; overflow-y: auto; background: #fff; border: 1px solid #cbd5e1;
+      border-radius: 12px; box-shadow: 0 20px 48px rgba(15,23,42,.24); display: flex; flex-direction: column; overflow: hidden; }
+    .cp-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px;
+      background: #0f172a; color: #f8fafc; font-weight: 600; font-size: 13px; }
+    .cp-modal-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; max-height: 70vh; }
+    .cp-modal-foot { display: flex; gap: 6px; padding: 9px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; }
+    .cp-sec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: #64748b; }
+    .cp-check-item { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; border: 1px solid #cbd5e1;
+      background: #fff; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
+    .cp-check-item:hover { background: #f8fafc; border-color: #94a3b8; }
+    .cp-check-item.on { background: #f0fdfa; border-color: #5eead4; color: #115e59; }
+    .cp-check-box { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #94a3b8; display: inline-flex;
+      align-items: center; justify-content: center; font-size: 11px; flex: 0 0 auto; }
+    .cp-check-item.on .cp-check-box { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .cp-mir-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+    .cp-mir-btn { border: 1px solid #cbd5e1; background: #fff; color: #0f172a; border-radius: 7px; padding: 7px 10px;
+      font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
+    .cp-mir-btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+    .cp-mir-btn.primary { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .cp-mir-btn.primary:hover { background: #115e59; }
+    .cp-mir-btn.perso { width: 100%; background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+    .cp-mir-btn.perso:hover { background: #dbeafe; }
   `;
 
   const estMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 760;
@@ -1497,37 +1567,641 @@
   let reglagesOuverts = false;
   let replie = estMobile() ? true : lireCfg().replierDefaut;
   let serveurBloqueDepuis = 0;
+  let dernierRenduCle = '';
+  let derniereClePopupAuto = '';
 
   function creerBtn(texte, classe, action) {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = texte;
     b.className = 'btn ' + (classe || '');
     b.onclick = action;
     return b;
   }
 
+  function extraireDroitsStellair(st) {
+    const brut = [
+      ...(Array.isArray(st?.droits) ? st.droits : []),
+      ...String(st?.motif || '').split('+'),
+      ...(st?.ald ? ['ALD'] : []),
+    ].map((x) => propre(x).toUpperCase()).filter(Boolean);
+    const vus = new Set();
+    const res = [];
+    for (const d of brut) {
+      const k = d === 'CSS' || d === 'CMU' ? 'C2S' : d.startsWith('MATERNIT') ? 'MAT' : d;
+      if (!vus.has(k)) { vus.add(k); res.push(k); }
+    }
+    return res;
+  }
+
+  function classeChipDroit(d) {
+    if (d === 'ALD') return 'cp-chip-ald';
+    if (d === 'C2S' || d === 'ACS') return 'cp-chip-c2s';
+    if (d === 'AT' || d === 'MP') return 'cp-chip-at';
+    if (d === 'AME') return 'cp-chip-ame';
+    if (d === 'MAT') return 'cp-chip-mat';
+    if (d === 'EXO' || d.startsWith('INVALIDIT') || d === 'PENSION') return 'cp-chip-exo';
+    return 'cp-chip-amc';
+  }
+
+  function creerBadgesDroits(droits, concorde, ddnPas) {
+    const row = document.createElement('div');
+    row.className = 'cp-droits';
+    if (concorde === true) {
+      const c = document.createElement('span');
+      c.className = 'cp-chip cp-chip-ok';
+      c.textContent = 'DDN concordante';
+      row.append(c);
+    } else if (concorde === false) {
+      const c = document.createElement('span');
+      c.className = 'cp-chip cp-chip-err';
+      c.textContent = `DDN ≠ ${ddnPas}`;
+      row.append(c);
+    }
+    for (const d of droits) {
+      const c = document.createElement('span');
+      c.className = 'cp-chip ' + classeChipDroit(d);
+      c.textContent = d;
+      row.append(c);
+    }
+    return row;
+  }
+
+  function creerListeFavoris(st, onClicApres = null) {
+    const wrap = document.createElement('div');
+    wrap.className = 'cp-fav-list';
+    for (const nomFav of (st.favorisActes || [])) {
+      const row = document.createElement('div');
+      row.className = 'cp-fav-row';
+      const bf = document.createElement('button');
+      bf.type = 'button';
+      bf.className = 'cp-fav-btn';
+      bf.textContent = nomFav;
+      bf.title = `Ajouter « ${nomFav} » dans Stellair`;
+      bf.onclick = () => {
+        envoyerCmdStellair('ajouter_favori', { nom: nomFav });
+        if (onClicApres) onClicApres(nomFav);
+      };
+      const estAuto = st.favoriAuto && st.favoriAuto.toLowerCase() === nomFav.toLowerCase();
+      const ba = document.createElement('button');
+      ba.type = 'button';
+      ba.className = 'cp-fav-auto' + (estAuto ? ' on' : '');
+      ba.textContent = estAuto ? 'Auto ✓' : 'Auto';
+      ba.title = estAuto ? 'Désactiver la cotation automatique' : `Coter « ${nomFav} » automatiquement en consult`;
+      ba.onclick = () => envoyerCmdStellair('definir_favori_auto', { nom: estAuto ? '' : nomFav });
+      row.append(bf, ba);
+      wrap.append(row);
+    }
+    return wrap;
+  }
+
+  /* ---------- Calculette visuelle SumUp (remplace window.prompt) ---------- */
+  function ouvrirCalculetteSumUp(montantInit = 0, lecteurNom = '') {
+    document.getElementById('copilote-sumup-calc')?.remove();
+    let saisie = montantInit > 0 ? String(montantInit).replace('.', ',') : '';
+
+    const fond = document.createElement('div');
+    fond.id = 'copilote-sumup-calc';
+    fond.className = 'cp-backdrop';
+    fond.style.zIndex = '2147483640';
+
+    const fermer = () => { document.removeEventListener('keydown', onKey); fond.remove(); };
+    fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
+
+    const box = document.createElement('div');
+    box.style.cssText = 'width:min(94vw,300px);background:#fff;border-radius:12px;border:1px solid #cbd5e1;box-shadow:0 20px 46px rgba(15,23,42,.28);padding:14px;display:flex;flex-direction:column;gap:10px';
+
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+    const titreWrap = document.createElement('div');
+    titreWrap.innerHTML = `<div style="font-weight:700;font-size:13px;color:#0f172a">SumUp Solo</div>`
+      + `<div style="font-size:11px;color:#64748b">${lecteurNom ? lecteurNom.replace(/</g, '&lt;') : 'Encaissement manuel'}</div>`;
+    const bX = document.createElement('button');
+    bX.type = 'button';
+    bX.textContent = '×';
+    bX.style.cssText = 'border:0;background:#f1f5f9;color:#475569;border-radius:6px;padding:2px 8px;font-size:16px;cursor:pointer';
+    bX.onclick = fermer;
+    hdr.append(titreWrap, bX);
+
+    const ecran = document.createElement('div');
+    ecran.style.cssText = 'padding:12px 14px;border-radius:10px;background:#0f172a;color:#f8fafc;text-align:right;font-size:28px;font-weight:700;letter-spacing:.4px;font-variant-numeric:tabular-nums';
+    const majEcran = () => { ecran.textContent = `${saisie || '0'} €`; };
+    majEcran();
+
+    const pres = document.createElement('div');
+    pres.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:5px';
+    for (const p of ['9', '16,95', '30', '36,50']) {
+      const bp = document.createElement('button');
+      bp.type = 'button';
+      bp.textContent = `${p} €`;
+      bp.style.cssText = 'padding:6px 2px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-size:11.5px;font-weight:600;cursor:pointer';
+      bp.onclick = () => { saisie = p; majEcran(); };
+      pres.append(bp);
+    }
+
+    const taper = (k) => {
+      if (k === 'C') saisie = '';
+      else if (k === '⌫') saisie = saisie.slice(0, -1);
+      else if (k === ',') {
+        if (!saisie.includes(',')) saisie = (saisie || '0') + ',';
+      } else {
+        const [, dec = ''] = saisie.split(',');
+        if (saisie.includes(',') && dec.length >= 2) return;
+        if (saisie === '0') saisie = k;
+        else if (saisie.length < 7) saisie += k;
+      }
+      majEcran();
+    };
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px';
+    for (const k of ['7', '8', '9', '4', '5', '6', '1', '2', '3', ',', '0', '⌫']) {
+      const bk = document.createElement('button');
+      bk.type = 'button';
+      bk.textContent = k;
+      bk.style.cssText = 'padding:11px 0;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;color:#0f172a;font-size:16px;font-weight:600;cursor:pointer';
+      bk.onclick = () => taper(k);
+      grid.append(bk);
+    }
+
+    const lancer = () => {
+      const n = parseFloat(saisie.replace(',', '.'));
+      if (!Number.isFinite(n) || n <= 0) {
+        ecran.style.color = '#fca5a5';
+        setTimeout(() => { ecran.style.color = '#f8fafc'; }, 450);
+        return;
+      }
+      fermer();
+      envoyerCmdStellair('sumup_envoyer', { montant: n, relance: true });
+    };
+
+    const act = document.createElement('div');
+    act.style.cssText = 'display:flex;gap:6px';
+    const bEff = document.createElement('button');
+    bEff.type = 'button';
+    bEff.textContent = 'Effacer';
+    bEff.style.cssText = 'flex:1;padding:10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#475569;font-size:12.5px;font-weight:600;cursor:pointer';
+    bEff.onclick = () => taper('C');
+    const bEnc = document.createElement('button');
+    bEnc.type = 'button';
+    bEnc.textContent = 'Encaisser';
+    bEnc.style.cssText = 'flex:2;padding:10px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-size:13px;font-weight:700;cursor:pointer';
+    bEnc.onclick = lancer;
+    act.append(bEff, bEnc);
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); fermer(); }
+      else if (e.key === 'Enter') { e.preventDefault(); lancer(); }
+      else if (e.key === 'Backspace') { e.preventDefault(); taper('⌫'); }
+      else if (/^[0-9]$/.test(e.key)) { e.preventDefault(); taper(e.key); }
+      else if (e.key === ',' || e.key === '.') { e.preventDefault(); taper(','); }
+    };
+    document.addEventListener('keydown', onKey);
+
+    box.append(hdr, ecran, pres, grid, act);
+    fond.append(box);
+    document.body.appendChild(fond);
+  }
+
+  /* ---------- Popup Cockpit / Déblocage Stellair en direct ---------- */
+  let popupStellairBody = null;
+  let popupStellairFoot = null;
+  let popupStellairTitre = null;
+  let popupStellairKeyHandler = null;
+
+  function fermerPopupStellair() {
+    if (popupStellairKeyHandler) {
+      document.removeEventListener('keydown', popupStellairKeyHandler);
+      popupStellairKeyHandler = null;
+    }
+    document.getElementById('copilote-stellair-modal')?.remove();
+    popupStellairBody = null;
+    popupStellairFoot = null;
+    popupStellairTitre = null;
+  }
+
+  function ouvrirPopupStellair(activerMiroir = true) {
+    if (activerMiroir) envoyerCmdStellair('ouvrir_miroir');
+    if (document.getElementById('copilote-stellair-modal')) {
+      majPopupStellair();
+      return;
+    }
+
+    const fond = document.createElement('div');
+    fond.id = 'copilote-stellair-modal';
+    fond.className = 'cp-backdrop';
+    fond.addEventListener('click', (e) => { if (e.target === fond) fermerPopupStellair(); });
+
+    const modal = document.createElement('div');
+    modal.className = 'cp-modal';
+
+    const head = document.createElement('div');
+    head.className = 'cp-modal-head';
+    popupStellairTitre = document.createElement('span');
+    popupStellairTitre.style.cssText = 'display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+
+    const headBtns = document.createElement('span');
+    headBtns.style.cssText = 'display:flex;gap:5px;flex:0 0 auto';
+    const bRef = document.createElement('button');
+    bRef.type = 'button';
+    bRef.textContent = 'Actualiser';
+    bRef.style.cssText = 'border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#e2e8f0;border-radius:5px;padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer';
+    bRef.onclick = () => envoyerCmdStellair('ouvrir_miroir');
+    const bClose = document.createElement('button');
+    bClose.type = 'button';
+    bClose.textContent = '×';
+    bClose.style.cssText = 'border:0;background:rgba(255,255,255,.12);color:#fff;border-radius:5px;padding:2px 8px;font-size:15px;cursor:pointer';
+    bClose.onclick = fermerPopupStellair;
+    headBtns.append(bRef, bClose);
+    head.append(popupStellairTitre, headBtns);
+
+    popupStellairBody = document.createElement('div');
+    popupStellairBody.className = 'cp-modal-body';
+    popupStellairFoot = document.createElement('div');
+    popupStellairFoot.className = 'cp-modal-foot';
+
+    modal.append(head, popupStellairBody, popupStellairFoot);
+    fond.append(modal);
+    document.body.appendChild(fond);
+
+    popupStellairKeyHandler = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); fermerPopupStellair(); }
+    };
+    document.addEventListener('keydown', popupStellairKeyHandler);
+    majPopupStellair();
+  }
+
+  function majPopupStellair() {
+    if (!popupStellairBody || !popupStellairFoot || !popupStellairTitre) return;
+    const st = lireEtatStellair();
+    const ddnPas = lireDdnSomelog();
+    const ikPas = lireIkSomelog();
+
+    // En-tête
+    popupStellairTitre.replaceChildren();
+    const dot = document.createElement('span');
+    dot.style.cssText = 'width:8px;height:8px;border-radius:999px;flex:0 0 auto;background:'
+      + (st?.bloque ? '#f59e0b' : st?.frais ? '#22c55e' : st?.connecte ? '#eab308' : '#94a3b8');
+    const lbl = document.createElement('span');
+    lbl.textContent = `Stellair${st?.etape ? ' · ' + st.etape : ''}`;
+    popupStellairTitre.append(dot, lbl);
+
+    popupStellairBody.replaceChildren();
+    popupStellairFoot.replaceChildren();
+
+    if (!st) {
+      const p = document.createElement('div');
+      p.style.cssText = 'padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;font-size:12px';
+      p.textContent = 'Stellair ne répond pas encore. Ouvre l’onglet Stellair ou clique Démarrer FSE.';
+      popupStellairBody.append(p);
+    } else {
+      // 1. Fiche patient + droits (ALD, C2S, AT, AMC, EXO…)
+      const idNom = st.identite || etat.fseAppliquee?.identite || '';
+      const idDdn = st.ddn || etat.fseAppliquee?.ddn || '';
+      const droits = extraireDroitsStellair(st);
+      if (idNom || idDdn || droits.length) {
+        const concorde = idDdn && ddnPas ? idDdn === ddnPas : null;
+        const card = document.createElement('div');
+        card.style.cssText = 'padding:9px 10px;border-radius:8px;border:1px solid '
+          + (concorde === false ? '#fecaca;background:#fef2f2' : '#e2e8f0;background:#f8fafc')
+          + ';display:flex;flex-direction:column;gap:5px';
+        const top = document.createElement('div');
+        top.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-weight:700;font-size:12.5px;color:#0f172a';
+        top.append(
+          Object.assign(document.createElement('span'), { textContent: idNom || 'Patient Stellair' }),
+          Object.assign(document.createElement('span'), { textContent: idDdn || '', style: 'font-size:11.5px;font-weight:500;color:#475569' }),
+        );
+        card.append(top);
+        const badges = creerBadgesDroits(droits, concorde, ddnPas);
+        if (badges.childElementCount) card.append(badges);
+        const metaTxt = [
+          st.resume?.total && `Total ${st.resume.total}`,
+          st.cb > 0 && `Patient ${eur(st.cb)}`,
+          ikPas > 0 && `IK ${ikPas}`,
+        ].filter(Boolean).join(' · ');
+        if (metaTxt) {
+          const meta = document.createElement('div');
+          meta.style.cssText = 'font-size:11.5px;color:#475569;font-weight:500';
+          meta.textContent = metaTxt;
+          card.append(meta);
+        }
+        popupStellairBody.append(card);
+      }
+
+      // 2. Blocage ou alertes détectées dans Stellair
+      const msgsAlerte = [
+        ...(st.raisonBlocage ? [st.raisonBlocage] : []),
+        ...(Array.isArray(st.alertes) ? st.alertes.filter((a) => a !== st.raisonBlocage) : []),
+      ];
+      if (msgsAlerte.length) {
+        const boxAl = document.createElement('div');
+        boxAl.style.cssText = 'padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12px;display:flex;flex-direction:column;gap:4px';
+        for (const m of msgsAlerte) {
+          const line = document.createElement('div');
+          line.textContent = m;
+          boxAl.append(line);
+        }
+        popupStellairBody.append(boxAl);
+      }
+
+      // 3. Popup Acte IK
+      if (st.surPopupIk) {
+        const valIk = Number.isFinite(ikPas) ? ikPas : 0;
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+        sec.append(Object.assign(document.createElement('div'), { className: 'cp-sec-title', textContent: 'Indemnités kilométriques' }));
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:6px';
+        const bOk = document.createElement('button');
+        bOk.type = 'button';
+        bOk.className = 'cp-mir-btn primary';
+        bOk.style.flex = '2';
+        bOk.textContent = valIk > 0 ? `Valider ${valIk} IK` : 'Valider 0 IK';
+        bOk.onclick = () => envoyerCmdStellair('valider_ik', { ik: valIk });
+        const bNo = document.createElement('button');
+        bNo.type = 'button';
+        bNo.className = 'cp-mir-btn';
+        bNo.style.flex = '1';
+        bNo.textContent = 'Annuler';
+        bNo.onclick = () => envoyerCmdStellair('annuler_ik');
+        row.append(bOk, bNo);
+        sec.append(row);
+        popupStellairBody.append(sec);
+      }
+
+      // 4. Choix bénéficiaire
+      if (st.surChoixBenef && ddnPas) {
+        const bBenef = document.createElement('button');
+        bBenef.type = 'button';
+        bBenef.className = 'cp-mir-btn primary';
+        bBenef.textContent = `Sélectionner le patient né le ${ddnPas}`;
+        bBenef.onclick = () => envoyerCmdStellair('choisir_benef', { ddn: ddnPas });
+        popupStellairBody.append(bBenef);
+      }
+
+      // 5. Favoris de cotation (page Actes)
+      if (st.surActes) {
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+        const hAct = document.createElement('div');
+        hAct.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
+        hAct.append(
+          Object.assign(document.createElement('span'), { className: 'cp-sec-title', textContent: 'Favoris de cotation' }),
+          Object.assign(document.createElement('span'), { textContent: `Total : ${eur(st.totalActes || 0)}`, style: 'font-size:12px;font-weight:700;color:#0f172a' }),
+        );
+        sec.append(hAct);
+        if (st.favorisActes?.length) {
+          sec.append(creerListeFavoris(st));
+        } else {
+          const empty = document.createElement('div');
+          empty.style.cssText = 'font-size:11.5px;color:#64748b';
+          empty.textContent = 'Aucun favori détecté sur cette page (clique Actualiser).';
+          sec.append(empty);
+        }
+        const bSuiv = document.createElement('button');
+        bSuiv.type = 'button';
+        bSuiv.className = 'cp-mir-btn primary';
+        bSuiv.textContent = 'Suivant (valider les actes)';
+        bSuiv.onclick = () => envoyerCmdStellair('suivant_actes');
+        sec.append(bSuiv);
+        popupStellairBody.append(sec);
+      }
+
+      // 6. Règlement (Fin / Page paiement)
+      if (st.attentePaiement) {
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+        sec.append(Object.assign(document.createElement('div'), {
+          className: 'cp-sec-title',
+          textContent: `Règlement patient (${eur(st.cb)})`,
+        }));
+        const g = document.createElement('div');
+        g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px';
+        const modes = [
+          ['CB (SumUp)', 'cb', true],
+          ['Espèces', 'especes', false],
+          ['Chèque', 'cheque', false],
+          ['Plus tard', 'plus tard', false],
+        ];
+        for (const [label, choix, prim] of modes) {
+          const bm = document.createElement('button');
+          bm.type = 'button';
+          bm.className = 'cp-mir-btn' + (prim ? ' primary' : '');
+          bm.textContent = label;
+          bm.onclick = () => envoyerCmdStellair('choisir_mode', { choix });
+          g.append(bm);
+        }
+        sec.append(g);
+        popupStellairBody.append(sec);
+      }
+      if (st.surPagePaiement) {
+        const bValP = document.createElement('button');
+        bValP.type = 'button';
+        bValP.className = 'cp-mir-btn primary';
+        bValP.textContent = 'Enregistrer le paiement sur Stellair';
+        bValP.onclick = () => envoyerCmdStellair('valider_paiement');
+        popupStellairBody.append(bValP);
+      }
+
+      // 7. Miroir enrichi : cases à cocher / radios (ex. Tout cocher, ALD, AT) + bénéficiaires + boutons de page
+      const items = Array.isArray(st.miroir) ? st.miroir : [];
+      const checks = items.filter((x) => x.type === 'check');
+      const persos = items.filter((x) => x.type === 'perso' || x.perso);
+      const btns = items.filter((x) => x.type !== 'check' && x.type !== 'perso' && !x.perso);
+
+      if (checks.length) {
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+        sec.append(Object.assign(document.createElement('div'), { className: 'cp-sec-title', textContent: 'Options / cases à cocher' }));
+        for (const c of checks.slice(0, 8)) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'cp-check-item' + (c.checked ? ' on' : '');
+          const box = document.createElement('span');
+          box.className = 'cp-check-box';
+          box.textContent = c.checked ? '✓' : '';
+          row.append(box, document.createTextNode(c.t));
+          row.onclick = () => envoyerCmdStellair('cliquer_miroir', { index: c.i });
+          sec.append(row);
+        }
+        popupStellairBody.append(sec);
+      }
+
+      if (persos.length) {
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+        sec.append(Object.assign(document.createElement('div'), { className: 'cp-sec-title', textContent: 'Bénéficiaires sur la carte' }));
+        for (const p of persos.slice(0, 8)) {
+          const bp = document.createElement('button');
+          bp.type = 'button';
+          bp.className = 'cp-mir-btn perso';
+          bp.textContent = p.t;
+          bp.onclick = () => envoyerCmdStellair('cliquer_miroir', { index: p.i });
+          sec.append(bp);
+        }
+        popupStellairBody.append(sec);
+      }
+
+      if (btns.length) {
+        const sec = document.createElement('div');
+        sec.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+        sec.append(Object.assign(document.createElement('div'), { className: 'cp-sec-title', textContent: 'Boutons de la page Stellair' }));
+        const g = document.createElement('div');
+        g.className = 'cp-mir-grid';
+        for (const b of btns.slice(0, 12)) {
+          const bb = document.createElement('button');
+          bb.type = 'button';
+          const estPrim = /^(Suivant|Valider|Sécuris|Enregistrer|OK|Continuer|Créer)/i.test(b.t);
+          bb.className = 'cp-mir-btn' + (estPrim ? ' primary' : '');
+          bb.textContent = b.t;
+          bb.onclick = () => envoyerCmdStellair('cliquer_miroir', { index: b.i });
+          g.append(bb);
+        }
+        sec.append(g);
+        popupStellairBody.append(sec);
+      }
+
+      if (st.message) {
+        const msg = document.createElement('div');
+        msg.style.cssText = 'font-size:11.5px;color:#64748b';
+        msg.textContent = st.message;
+        popupStellairBody.append(msg);
+      }
+    }
+
+    // Pied de fenêtre
+    const mkFootBtn = (txt, primary, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = txt;
+      b.style.cssText = primary
+        ? 'flex:1;padding:7px 10px;border:0;border-radius:7px;background:#0f766e;color:#fff;font-size:12px;font-weight:600;cursor:pointer'
+        : 'flex:1;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font-size:12px;font-weight:600;cursor:pointer';
+      b.onclick = fn;
+      return b;
+    };
+
+    if (!st?.enCours) {
+      popupStellairFoot.append(
+        mkFootBtn('Reprendre ici', true, () => envoyerCmdStellair('demarrer_ici')),
+        mkFootBtn('Nouvelle FSE', false, () => envoyerCmdStellair('demarrer')),
+      );
+    } else if (st.enPause) {
+      popupStellairFoot.append(
+        mkFootBtn('Reprendre', true, () => envoyerCmdStellair('reprendre')),
+        mkFootBtn('Arrêter', false, () => envoyerCmdStellair('stop')),
+      );
+    } else {
+      popupStellairFoot.append(
+        mkFootBtn('Pause', false, () => envoyerCmdStellair('pause')),
+        mkFootBtn('Arrêter', false, () => envoyerCmdStellair('stop')),
+      );
+    }
+    popupStellairFoot.append(mkFootBtn('Fermer', false, fermerPopupStellair));
+  }
+
+  function verifierAutoPopupStellair(st) {
+    if (!st || !st.frais) return;
+    if (!st.enCours && !st.bloque && st.etape === 'fin') {
+      derniereClePopupAuto = '';
+      return;
+    }
+    if (!lireCfg().popupBlocageAuto) return;
+
+    if (st.bloque && st.raisonBlocage) {
+      const cle = `bloque:${st.etape}:${st.raisonBlocage}`;
+      if (cle !== derniereClePopupAuto) {
+        derniereClePopupAuto = cle;
+        ouvrirPopupStellair(false);
+      }
+      return;
+    }
+
+    if (st.enCours && !st.enPause && st.surActes && !st.favoriAuto && !(st.totalActes > 0) && st.favorisActes?.length > 0) {
+      const cle = `actes:${st.ddn || st.identite || 'patient'}:${st.favorisActes.length}`;
+      if (cle !== derniereClePopupAuto) {
+        derniereClePopupAuto = cle;
+        ouvrirPopupStellair(false);
+      }
+    }
+  }
+
   function majBadgeMobile(chk) {
     if (!badgeMob) return;
-    const alerte = !!(etat.alerteCompta || etat.alerteDdn);
+    const st = lireEtatStellair();
+    const alerte = !!(etat.alerteCompta || etat.alerteDdn || (st?.frais && st?.bloque));
     badgeMob.className = 'badge-mob' + (alerte ? ' err' : chk.manquants.length ? '' : ' ok');
     badgeMob.textContent = alerte ? '!' : chk.manquants.length ? String(chk.manquants.length) : '✓';
   }
 
-  function majUI() {
+  function calculerCleRendu(chk, st, ddnPas, ikPas, serveurBloque) {
+    return JSON.stringify({
+      chk: [chk.exam, chk.diag, chk.cat, chk.hospit, chk.compta, chk.manquants.length],
+      serveurBloque,
+      reglagesOuverts,
+      ddnPas,
+      ikPas,
+      alerteDdn: etat.alerteDdn ? `${etat.alerteDdn.ddnFse}|${etat.alerteDdn.ddnPas}` : '',
+      alerteCompta: etat.alerteCompta,
+      comptaOk: etat.comptaOk,
+      fseId: etat.fseAppliquee?.id || etat.fseApercu?.id || '',
+      dicteeMac: etat.dicteeMac ? (etat.dicteeMac.examen || '').slice(0, 20) : '',
+      pastilles: etat.pastillesMac,
+      rechCim: etat.recherchesCimEnAttente.map((x) => x.nom),
+      choixCim: etat.choixCim10.map((x) => x.texte),
+      diagStatut: etat.diagStatut,
+      catEnAttente: Boolean(etat.catEnAttente),
+      st: st ? {
+        frais: st.frais, connecte: st.connecte, enCours: st.enCours, enPause: st.enPause,
+        etape: st.etape, message: st.message, bloque: st.bloque, raisonBlocage: st.raisonBlocage,
+        alertes: st.alertes, identite: st.identite, ddn: st.ddn, droits: st.droits, motif: st.motif,
+        ald: st.ald, cb: st.cb, sumupConnecte: st.sumupConnecte, sumupAuto: st.sumupAuto,
+        favoriAuto: st.favoriAuto, lecteurNom: st.lecteurNom,
+        sumup: st.sumup ? [st.sumup.statut, st.sumup.montant, st.sumup.detail] : null,
+        surActes: st.surActes, surPopupIk: st.surPopupIk, totalActes: st.totalActes,
+        favorisActes: st.favorisActes, surChoixBenef: st.surChoixBenef,
+        attentePaiement: st.attentePaiement, surPagePaiement: st.surPagePaiement,
+        miroirActif: st.miroirActif, miroir: (st.miroir || []).map((m) => `${m.i}:${m.t}:${m.checked ? 1 : 0}`),
+        total: st.resume?.total || '',
+      } : null,
+    });
+  }
+
+  function majUI(forcer = false) {
     if (!corps) return;
     if (racine) racine.classList.toggle('mobile', estMobile());
     const chk = evaluerChecklist();
     majBadgeMobile(chk);
+
+    const st = lireEtatStellair();
+    verifierAutoPopupStellair(st);
+    if (popupStellairBody) majPopupStellair();
+
     if (replie) return;
+
+    const ddnPas = lireDdnSomelog();
+    const ikPas = lireIkSomelog();
+    let serveurBloque = false;
+    if (serveurOccupe()) {
+      if (!serveurBloqueDepuis) serveurBloqueDepuis = Date.now();
+      if (Date.now() - serveurBloqueDepuis >= 5000) serveurBloque = true;
+    } else {
+      serveurBloqueDepuis = 0;
+    }
+
+    const cle = calculerCleRendu(chk, st, ddnPas, ikPas, serveurBloque);
+    if (!forcer && cle === dernierRenduCle) return;
+    dernierRenduCle = cle;
+
     corps.replaceChildren();
 
-    // 1. Les 5 voyants de checklist (cliquables pour aller sur le bon onglet)
+    // 1. Les 5 voyants de checklist
     const grille = document.createElement('div');
     grille.className = 'grille';
     const voyant = (txt, ok, err, action) => {
       const d = document.createElement('div');
       d.className = 'voyant' + (err ? ' err' : ok ? ' ok' : '');
-      d.textContent = (err ? '⚠ ' : ok ? '✔ ' : '○ ') + txt;
+      d.textContent = (err ? '! ' : ok ? '✓ ' : '') + txt;
       d.onclick = action;
       return d;
     };
@@ -1536,79 +2210,120 @@
       voyant('Diag', chk.diag, false, () => allerSurOnglet('EXAM')),
       voyant('CAT', chk.cat, false, () => allerSurOnglet('CAT')),
       voyant('Hosp', chk.hospit, false, () => allerSurOnglet('CAT')),
-      voyant('€', chk.compta, !!(etat.alerteCompta || etat.alerteDdn), () => allerSurOnglet('CAT')),
+      voyant('Compta', chk.compta, !!(etat.alerteCompta || etat.alerteDdn), () => allerSurOnglet('CAT')),
     );
     corps.append(grille);
 
-    // 1bis. Bouton d'urgence si l'overlay ASP.NET « Accès au serveur en cours... » reste figé > 5 s
-    if (serveurOccupe()) {
-      if (!serveurBloqueDepuis) serveurBloqueDepuis = Date.now();
-      if (Date.now() - serveurBloqueDepuis >= 5000) {
-        corps.append(creerBtn('🔓 Débloquer écran (sans perdre la fiche)', 'btn-warn', debloquerOverlayServeur));
-      }
-    } else {
-      serveurBloqueDepuis = 0;
+    // 1bis. Secours si l'overlay ASP.NET Somelog reste figé > 5 s
+    if (serveurBloque) {
+      corps.append(creerBtn('Débloquer l’écran Somelog', 'btn-warn', debloquerOverlayServeur));
     }
 
-    // 2. Télécommande Stellair en direct (toujours active pour réveiller Stellair même en veille mobile)
-    const st = lireEtatStellair();
+    // 2. Carte Stellair en direct
     const stBox = document.createElement('div');
     stBox.className = 'st-box';
     const stHead = document.createElement('div');
     stHead.className = 'st-head';
+
+    const stHeadL = document.createElement('span');
+    stHeadL.className = 'st-head-l';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (st?.bloque ? 'dot-err' : st?.frais ? 'dot-ok' : st?.connecte ? 'dot-warn' : 'dot-off');
+    const txtSt = document.createElement('span');
+    txtSt.textContent = st?.frais
+      ? `Stellair${st.etape ? ' · ' + st.etape : ''}`
+      : st?.connecte
+        ? `Stellair (veille${st.etape ? ' · ' + st.etape : ''})`
+        : 'Stellair hors ligne';
+    stHeadL.append(dot, txtSt);
+
     const stBtns = document.createElement('span');
-    stBtns.style.cssText = 'display:flex;gap:4px;align-items:center';
+    stBtns.style.cssText = 'display:flex;gap:4px;flex:0 0 auto';
     const bPing = document.createElement('button');
-    bPing.textContent = '🔄';
+    bPing.type = 'button';
+    bPing.className = 'st-act';
+    bPing.textContent = '↻';
     bPing.title = 'Réveiller / actualiser Stellair';
-    bPing.style.cssText = 'border:0;background:transparent;cursor:pointer;font-size:12px;padding:0 2px;color:#1d4e89';
     bPing.onclick = () => envoyerCmdStellair('ping');
     const bMir = document.createElement('button');
-    bMir.textContent = st?.miroirActif ? '✕ Miroir' : '👁';
-    bMir.title = 'Afficher / masquer les boutons de la page Stellair';
-    bMir.style.cssText = 'border:0;background:transparent;cursor:pointer;font-size:12px;padding:0 2px;color:#1d4e89';
-    bMir.onclick = () => envoyerCmdStellair(st?.miroirActif ? 'fermer_miroir' : 'ouvrir_miroir');
+    bMir.type = 'button';
+    bMir.className = 'st-act' + (st?.miroirActif || st?.bloque ? ' actif' : '');
+    bMir.textContent = 'Cockpit';
+    bMir.title = 'Ouvrir le cockpit Stellair (droits, favoris, boutons de page)';
+    bMir.onclick = () => ouvrirPopupStellair(true);
     stBtns.append(bPing, bMir);
-    stHead.append(
-      Object.assign(document.createElement('span'), {
-        textContent: st?.frais
-          ? `⚡ Stellair 🟢${st.etape ? ' · ' + st.etape : ''}`
-          : st?.connecte
-            ? `⚡ Stellair 🟡 veille${st.etape ? ' · ' + st.etape : ''}`
-            : '⚡ Stellair (clic ▶ FSE pour réveiller)',
-      }),
-      stBtns,
-    );
+    stHead.append(stHeadL, stBtns);
     stBox.append(stHead);
 
-    // Identité patient sélectionné dans Stellair + concordance DDN Somelog
-    const ddnPas = lireDdnSomelog();
-    const ikPas = lireIkSomelog();
+    // Identité + droits patient (ALD, C2S, AT, AME, MAT, EXO, AMC) + concordance DDN
     const idNom = st?.identite || etat.fseAppliquee?.identite || '';
     const idDdn = st?.ddn || etat.fseAppliquee?.ddn || '';
-    if (idNom || idDdn) {
+    const droits = extraireDroitsStellair(st);
+    if (idNom || idDdn || droits.length) {
       const concorde = idDdn && ddnPas ? idDdn === ddnPas : null;
-      const boxId = document.createElement('div');
-      boxId.className = concorde === false ? 'alerte' : 'st-id-ok';
-      boxId.textContent = [
-        `👤 ${idNom || 'Patient Stellair'}${idDdn ? ' (' + idDdn + ')' : ''}${concorde === true ? ' ✅' : concorde === false ? ' ⚠ ≠ ' + ddnPas : ''}`,
-        [st?.motif, st?.ald && !/ALD/.test(st?.motif || '') && 'ALD', st?.resume?.total && `Total ${st.resume.total}`, ikPas > 0 && `IK ${ikPas}`].filter(Boolean).join(' · '),
-      ].filter(Boolean).join('\n');
-      stBox.append(boxId);
+      const cardId = document.createElement('div');
+      cardId.className = 'st-card-id' + (concorde === false ? ' err' : '');
+      const top = document.createElement('div');
+      top.className = 'st-id-top';
+      top.append(
+        Object.assign(document.createElement('span'), { textContent: idNom || 'Patient Stellair' }),
+        Object.assign(document.createElement('span'), { className: 'st-id-ddn', textContent: idDdn || '' }),
+      );
+      cardId.append(top);
+      const badges = creerBadgesDroits(droits, concorde, ddnPas);
+      if (badges.childElementCount) cardId.append(badges);
+      const metas = [
+        st?.resume?.total && `Total ${st.resume.total}`,
+        ikPas > 0 && `IK ${ikPas}`,
+      ].filter(Boolean);
+      if (metas.length) {
+        const metaEl = document.createElement('div');
+        metaEl.className = 'st-id-meta';
+        metaEl.textContent = metas.join(' · ');
+        cardId.append(metaEl);
+      }
+      stBox.append(cardId);
     } else if (ikPas > 0) {
       const boxIk = document.createElement('div');
       boxIk.className = 'info';
-      boxIk.textContent = `🚗 IK Somelog détectés : ${ikPas}`;
+      boxIk.textContent = `IK Somelog : ${ikPas}`;
       stBox.append(boxIk);
     }
 
-    // Boutons de lancement TOUJOURS disponibles (envoie une commande qui réveille Stellair si en veille)
+    // Bandeau discret si mode favori auto actif (enchaînement consult)
+    if (st?.favoriAuto) {
+      const bar = document.createElement('div');
+      bar.className = 'st-auto-bar';
+      const span = document.createElement('span');
+      span.textContent = `Auto consult : ${st.favoriAuto}`;
+      span.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      const bStopAuto = document.createElement('button');
+      bStopAuto.type = 'button';
+      bStopAuto.textContent = '×';
+      bStopAuto.title = 'Désactiver le favori automatique';
+      bStopAuto.onclick = () => envoyerCmdStellair('definir_favori_auto', { nom: '' });
+      bar.append(span, bStopAuto);
+      stBox.append(bar);
+    }
+
+    // Bandeau blocage Stellair -> 1 clic pour ouvrir le popup de déblocage
+    if (st?.bloque && st.raisonBlocage) {
+      const bBlq = document.createElement('div');
+      bBlq.className = 'blocage';
+      bBlq.append(
+        Object.assign(document.createElement('div'), { textContent: st.raisonBlocage, style: 'font-weight:600' }),
+        creerBtn('Débloquer dans le cockpit', 'btn-warn', () => ouvrirPopupStellair(true)),
+      );
+      stBox.append(bBlq);
+    }
+
+    // Commandes principales Stellair
     if (!st?.enCours) {
       const row = document.createElement('div');
       row.className = 'ligne-btn';
       row.append(
-        creerBtn('▶ FSE', 'btn-ok', () => envoyerCmdStellair('demarrer')),
-        creerBtn('▶ Ici', 'btn-blue', () => envoyerCmdStellair('demarrer_ici')),
+        creerBtn('Lancer FSE', 'btn-ok', () => envoyerCmdStellair('demarrer')),
+        creerBtn('Démarrer ici', 'btn-blue', () => envoyerCmdStellair('demarrer_ici')),
       );
       stBox.append(row);
     } else {
@@ -1616,121 +2331,104 @@
       row.className = 'ligne-btn';
       row.append(
         st.enPause
-          ? creerBtn('⏵ Reprendre', 'btn-ok', () => envoyerCmdStellair('reprendre'))
-          : creerBtn('⏸ Pause', 'btn-warn', () => envoyerCmdStellair('pause')),
-        creerBtn('■ Stop', 'btn-red', () => envoyerCmdStellair('stop')),
+          ? creerBtn('Reprendre', 'btn-ok', () => envoyerCmdStellair('reprendre'))
+          : creerBtn('Pause', 'btn-warn', () => envoyerCmdStellair('pause')),
+        creerBtn('Arrêter', 'btn-red', () => envoyerCmdStellair('stop')),
       );
       stBox.append(row);
     }
 
     if (st) {
-      // Choix bénéficiaire si en attente hors flux
       if (st.surChoixBenef && ddnPas && (!st.enCours || st.enPause || st.enManuel)) {
-        stBox.append(creerBtn(`👤 Choisir né(e) le ${ddnPas}`, 'btn-blue', () => envoyerCmdStellair('choisir_benef', { ddn: ddnPas })));
+        stBox.append(creerBtn(`Choisir né(e) le ${ddnPas}`, 'btn-blue', () => envoyerCmdStellair('choisir_benef', { ddn: ddnPas })));
       }
 
-      // Popup Acte IK détecté dans Stellair : actions directes depuis Somelog
       if (st.surPopupIk) {
         const valIk = Number.isFinite(ikPas) ? ikPas : 0;
         const rowIk = document.createElement('div');
         rowIk.className = 'ligne-btn';
         rowIk.append(
-          creerBtn(valIk > 0 ? `🚗 Valider ${valIk} IK` : 'Valider 0 IK', 'btn-ok', () => envoyerCmdStellair('valider_ik', { ik: valIk })),
+          creerBtn(valIk > 0 ? `Valider ${valIk} IK` : 'Valider 0 IK', 'btn-ok', () => envoyerCmdStellair('valider_ik', { ik: valIk })),
           creerBtn('Annuler IK', 'btn-sec', () => envoyerCmdStellair('annuler_ik')),
         );
         stBox.append(rowIk);
       }
 
-      // Page ACTES : affiche les favoris Stellair cliquables directement depuis Somelog !
+      // Page ACTES : favoris cliquables + épingle Auto consult + Suivant
       if (st.surActes) {
         const titreAct = document.createElement('div');
         titreAct.className = 'st-msg';
-        titreAct.style.fontWeight = '700';
-        titreAct.textContent = `Cotation Stellair (${eur(st.totalActes || 0)}) :`;
+        titreAct.style.cssText = 'font-weight:700;color:#0f172a;display:flex;justify-content:space-between';
+        titreAct.append(
+          Object.assign(document.createElement('span'), { textContent: 'Cotation Stellair' }),
+          Object.assign(document.createElement('span'), { textContent: eur(st.totalActes || 0) }),
+        );
         stBox.append(titreAct);
 
         if (st.favorisActes?.length) {
-          const gridFav = document.createElement('div');
-          gridFav.className = 'st-favs';
-          for (const nomFav of st.favorisActes) {
-            const bf = document.createElement('button');
-            bf.className = 'st-fav';
-            bf.textContent = `+ ${nomFav}`;
-            bf.title = `Ajouter « ${nomFav} » dans Stellair`;
-            bf.onclick = () => envoyerCmdStellair('ajouter_favori', { nom: nomFav });
-            gridFav.append(bf);
-          }
-          stBox.append(gridFav);
+          stBox.append(creerListeFavoris(st));
         }
-        stBox.append(creerBtn('⏭ Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
+        stBox.append(creerBtn('Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
       }
 
-      // Bascule rapide API SumUp ON / OFF directement depuis Somelog + statut temps réel + relance + manuel
+      // Section SumUp Solo API (bascule ON/OFF, statut live, relance, calculette visuelle)
       const su = st.sumup || { statut: 'inactif', montant: 0, detail: '' };
       const montantSu = su.montant > 0 ? su.montant : (st.cb > 0 ? st.cb : 0);
       const apiSumupOn = st.sumupAuto !== false;
 
       if (st.sumupConnecte !== undefined) {
+        const rowSuHead = document.createElement('div');
+        rowSuHead.className = 'ligne-btn';
         const bTog = creerBtn(
-          apiSumupOn ? '💳 API SumUp : ON' : '💳 API SumUp : OFF (manuel)',
-          apiSumupOn ? 'btn-sec' : 'btn-sec',
-          () => envoyerCmdStellair('sumup_toggle_auto')
+          apiSumupOn ? 'SumUp API : ON' : 'SumUp API : OFF',
+          'btn-sec',
+          () => envoyerCmdStellair('sumup_toggle_auto'),
         );
         bTog.style.cssText = apiSumupOn
-          ? 'background:#e8f6ee;color:#14532d;border:1px solid #86efac;font-size:11px;padding:4px 7px;text-align:center'
-          : 'background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-size:11px;padding:4px 7px;text-align:center';
-        stBox.append(bTog);
+          ? 'background:#ecfdf5;color:#065f46;border-color:#a7f3d0;font-size:11px;padding:4px 7px;text-align:center'
+          : 'background:#f1f5f9;color:#475569;border-color:#cbd5e1;font-size:11px;padding:4px 7px;text-align:center';
+        rowSuHead.append(bTog);
+        if (apiSumupOn && st.sumupConnecte) {
+          const bCalc = creerBtn('Clavier SumUp', 'btn-sec', () => ouvrirCalculetteSumUp(montantSu, st.lecteurNom));
+          bCalc.style.cssText = 'background:#fff;color:#0f172a;border-color:#cbd5e1;font-size:11px;padding:4px 7px;text-align:center';
+          rowSuHead.append(bCalc);
+        }
+        stBox.append(rowSuHead);
       }
 
       if (apiSumupOn && st.sumupConnecte) {
         if (su.statut === 'attente') {
           const bAtt = document.createElement('div');
-          bAtt.className = 'btn-cim';
-          bAtt.style.cssText = 'border-radius:7px;text-align:center;font-weight:700;white-space:pre-line';
-          bAtt.textContent = `⏳ SumUp ${eur(montantSu)}\n${su.detail || 'Présenter la carte sur le Solo…'}`;
+          bAtt.className = 'st-sumup-wait';
+          bAtt.textContent = `SumUp ${eur(montantSu)}\n${su.detail || 'En attente de la carte sur le Solo…'}`;
           stBox.append(bAtt);
           const rSu = document.createElement('div');
           rSu.className = 'ligne-btn';
           rSu.append(
-            creerBtn(`🔁 Relancer ${eur(montantSu)}`, 'btn-blue', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })),
-            creerBtn('✕ Annuler', 'btn-red', () => envoyerCmdStellair('sumup_annuler')),
+            creerBtn(`Relancer ${eur(montantSu)}`, 'btn-blue', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })),
+            creerBtn('Annuler', 'btn-red', () => envoyerCmdStellair('sumup_annuler')),
           );
           stBox.append(rSu);
         } else if (su.statut === 'succes') {
           const bOk = document.createElement('div');
           bOk.className = 'st-sumup';
-          bOk.style.cssText = 'background:#dcfce7;color:#14532d;border:1px solid #86efac';
-          bOk.textContent = `✅ SumUp ${eur(montantSu)} : PAIEMENT RÉUSSI`;
+          bOk.textContent = `SumUp ${eur(montantSu)} · Paiement confirmé`;
           stBox.append(bOk);
         } else if (su.statut === 'echec') {
           const bKo = document.createElement('div');
           bKo.className = 'alerte';
-          bKo.textContent = `❌ SumUp ${eur(montantSu)} : ${su.detail || 'Échec / annulé'}`;
+          bKo.textContent = `SumUp ${eur(montantSu)} : ${su.detail || 'Échec / annulé'}`;
           stBox.append(bKo);
           if (montantSu > 0) {
-            stBox.append(creerBtn(`🔁 Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
+            stBox.append(creerBtn(`Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
           }
         } else if (st.cb > 0) {
-          const sumup = document.createElement('div');
-          sumup.className = 'st-sumup';
-          sumup.textContent = `💳 SumUp : ${eur(st.cb)}`;
-          stBox.append(sumup);
-          stBox.append(creerBtn(`💳 Envoyer ${eur(st.cb)} au Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
+          stBox.append(creerBtn(`Encaisser ${eur(st.cb)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
         }
-
-        // Bouton montant manuel SumUp (toujours accessible en 1 clic depuis l'ordinateur / mobile)
-        stBox.append(creerBtn('💳 SumUp manuel…', 'btn-sec', () => {
-          const def = montantSu > 0 ? String(montantSu).replace('.', ',') : '';
-          const saisi = window.prompt('Montant à envoyer au SumUp Solo (€) :', def);
-          if (!saisi) return;
-          const n = parseFloat(saisi.replace(/[^\d.,]/g, '').replace(',', '.'));
-          if (!Number.isFinite(n) || n <= 0) return alert('Montant invalide');
-          envoyerCmdStellair('sumup_envoyer', { montant: n, relance: true });
-        }));
       } else if (st.cb > 0) {
         const sumup = document.createElement('div');
         sumup.className = 'st-sumup';
-        sumup.textContent = `💳 SumUp : ${eur(st.cb)}`;
+        sumup.textContent = `Reste patient : ${eur(st.cb)}`;
         stBox.append(sumup);
       }
 
@@ -1738,32 +2436,34 @@
         const row1 = document.createElement('div');
         row1.className = 'ligne-btn';
         row1.append(
-          creerBtn('💳 CB', 'btn-ok', () => envoyerCmdStellair('choisir_mode', { choix: 'cb' })),
-          creerBtn('💶 Espèces', 'btn-blue', () => envoyerCmdStellair('choisir_mode', { choix: 'especes' })),
+          creerBtn('CB', 'btn-ok', () => envoyerCmdStellair('choisir_mode', { choix: 'cb' })),
+          creerBtn('Espèces', 'btn-blue', () => envoyerCmdStellair('choisir_mode', { choix: 'especes' })),
         );
         const row2 = document.createElement('div');
         row2.className = 'ligne-btn';
         row2.append(
-          creerBtn('🧾 Chèque', 'btn-sec', () => envoyerCmdStellair('choisir_mode', { choix: 'cheque' })),
+          creerBtn('Chèque', 'btn-sec', () => envoyerCmdStellair('choisir_mode', { choix: 'cheque' })),
           creerBtn('Plus tard', 'btn-sec', () => envoyerCmdStellair('choisir_mode', { choix: 'plus tard' })),
         );
+        row2.querySelectorAll('button').forEach((b) => { b.style.textAlign = 'center'; });
         stBox.append(row1, row2);
       }
 
       if (st.surPagePaiement) {
-        stBox.append(creerBtn('✔ Valider paiement Stellair', 'btn-ok', () => envoyerCmdStellair('valider_paiement')));
+        stBox.append(creerBtn('Valider paiement Stellair', 'btn-ok', () => envoyerCmdStellair('valider_paiement')));
       }
 
-      // Miroir de secours si Stellair attend une action imprévue (jumeaux, avertissement…)
-      if (st.miroirActif && st.miroir?.length) {
+      // Aperçu rapide des cases/boutons miroir si activé dans le panneau
+      if (st.miroirActif && st.miroir?.length && !popupStellairBody) {
         const tMir = document.createElement('div');
         tMir.className = 'st-msg';
-        tMir.style.fontWeight = '700';
-        tMir.textContent = 'Boutons Stellair :';
+        tMir.style.cssText = 'font-weight:600;color:#0f172a';
+        tMir.textContent = 'Actions page Stellair :';
         stBox.append(tMir);
-        for (const item of st.miroir.slice(0, 8)) {
+        for (const item of st.miroir.slice(0, 5)) {
+          const pref = item.type === 'check' ? (item.checked ? '[✓] ' : '[ ] ') : '› ';
           stBox.append(creerBtn(
-            (item.perso ? '👤 ' : '▸ ') + item.t,
+            pref + item.t,
             'btn-cim',
             () => envoyerCmdStellair('cliquer_miroir', { index: item.i }),
           ));
@@ -1779,13 +2479,13 @@
     }
     corps.append(stBox);
 
-    // 3. Alerte garde-fou DDN (anti-croisement de dossiers)
+    // 3. Garde-fou DDN (anti-croisement de dossiers)
     if (etat.alerteDdn) {
       const box = document.createElement('div');
       box.className = 'alerte';
       box.append(
         Object.assign(document.createElement('div'), {
-          textContent: `⚠ DDN différente ! FSE Stellair : ${etat.alerteDdn.ddnFse} ≠ Fiche : ${etat.alerteDdn.ddnPas}`,
+          textContent: `DDN différente : FSE ${etat.alerteDdn.ddnFse} ≠ Fiche ${etat.alerteDdn.ddnPas}`,
         }),
         (() => {
           const row = document.createElement('div');
@@ -1796,7 +2496,7 @@
               const f = etat.alerteDdn.fse;
               localStorage.setItem(CLE_CONSOMME, f.pret ? `pret:${f.pret}` : `sec:${f.securiseeAt || f.horodatage}`);
               etat.alerteDdn = null;
-              majUI();
+              majUI(true);
             }),
           );
           return row;
@@ -1805,32 +2505,31 @@
       corps.append(box);
     }
 
-    // 4. Alerte comptable / bouton de secours si FSE sécurisée mais règlement non encore cliqué dans PAS
+    // 4. Alerte comptable / bouton de secours
     if (etat.alerteCompta) {
       const box = document.createElement('div');
       box.className = 'alerte';
-      box.textContent = `⚠ ${etat.alerteCompta}`;
+      box.textContent = etat.alerteCompta;
       corps.append(box);
     }
 
     const fAff = etat.fseAppliquee || etat.fseApercu;
     if (fAff && Number.isFinite(fAff.total) && fAff.actes?.length && !etat.comptaOk) {
-      const ddnPas = lireDdnSomelog();
       const concorde = fAff.ddn && ddnPas ? fAff.ddn === ddnPas : null;
       if (concorde !== false) {
         const modeTxt = egal(fAff.patient, 0) ? 'TP' : egal(fAff.patient, fAff.total) ? tuilePatient(fAff.paiement) : `70% + ${tuilePatient(fAff.paiement)}`;
-        corps.append(creerBtn(`💳 Appliquer Hospit + ${modeTxt}`, 'btn-sec', () => appliquerFSE(fAff, false, true)));
+        corps.append(creerBtn(`Appliquer Hospit + ${modeTxt}`, 'btn-sec', () => appliquerFSE(fAff, false, true)));
       }
     }
 
-    // 5. Réception directe dictée Mac (/dictee) si dictée faite sans focus dans EXAM
+    // 5. Réception directe dictée Mac (/dictee)
     if (etat.dicteeMac) {
       const dm = etat.dicteeMac;
-      const apercu = (dm.examen || dm.cat || '').slice(0, 34);
-      corps.append(creerBtn(`🎙 Remplir EXAM + CAT + Diag (${apercu}…)`, 'btn-mac', async () => {
+      const apercu = (dm.examen || dm.cat || '').slice(0, 32);
+      corps.append(creerBtn(`Remplir dictée (${apercu}…)`, 'btn-mac', async () => {
         const d = etat.dicteeMac;
         etat.dicteeMac = null;
-        majUI();
+        majUI(true);
         if (!d) return;
         await allerSurOnglet('EXAM');
         const cExam = commentaireVisible();
@@ -1847,37 +2546,37 @@
           }
         }
         if (d.cat) await ecrireDansCAT(d.cat, false);
-        majUI();
+        majUI(true);
       }));
     }
 
-    // 5bis. Pastilles diagnostic venant du Mac (/diagnostic), dédupliquées contre les diags déjà ajoutés
+    // 5bis. Pastilles diagnostic venant du Mac (/diagnostic)
     const pastillesUtiles = etat.pastillesMac.filter((nom) => !etat.diagsAjoutes.has(simple(nom)));
     if (pastillesUtiles.length) {
       for (const nom of pastillesUtiles) {
-        corps.append(creerBtn(`🎙 Ajouter : ${nom}`, 'btn-mac', async () => {
+        corps.append(creerBtn(`+ Diag : ${nom}`, 'btn-mac', async () => {
           await ajouterDiagnostic(parserEntreeDiag(nom));
           etat.pastillesMac = etat.pastillesMac.filter((x) => x !== nom);
-          majUI();
+          majUI(true);
         }));
       }
     }
 
-    // 5bis. Diagnostics hors liste boutons : bouton manuel 1-clic (zéro freeze ASP.NET au collage)
+    // 5ter. Diagnostics hors liste boutons : recherche CIM-10 manuelle 1-clic
     if (etat.recherchesCimEnAttente.length) {
       for (const req of etat.recherchesCimEnAttente) {
-        corps.append(creerBtn(`🔍 CIM-10 : ${req.nom} (${req.termeCourt})`, 'btn-cim', () => ajouterDiagnostic(req, true)));
+        corps.append(creerBtn(`Chercher CIM-10 : ${req.nom}`, 'btn-cim', () => ajouterDiagnostic(req, true)));
       }
     }
 
-    // 6. Choix CIM-10 en 1 clic si la recherche a retourné plusieurs résultats
+    // 6. Choix CIM-10 en 1 clic
     if (etat.choixCim10.length) {
       const titre = document.createElement('div');
-      titre.style.cssText = 'font-size:11px;font-weight:700;color:#7a4c00';
-      titre.textContent = etat.diagStatut || 'Choisis le code CIM-10 :';
+      titre.style.cssText = 'font-size:11px;font-weight:700;color:#78350f';
+      titre.textContent = etat.diagStatut || 'Choisir le code CIM-10 :';
       corps.append(titre);
       for (const r of etat.choixCim10) {
-        corps.append(creerBtn(`🏷 ${r.texte}`, 'btn-cim', () => enFileServeur(async () => {
+        corps.append(creerBtn(r.texte, 'btn-cim', () => enFileServeur(async () => {
           await attendreServeurLibre(false);
           cliquable(r.el).click();
           await attendreServeurLibre(true);
@@ -1885,7 +2584,7 @@
           etat.diagsLibelles.add(r.texte);
           etat.choixCim10 = [];
           etat.diagStatut = '';
-          majUI();
+          majUI(true);
         })));
       }
     } else if (etat.diagStatut) {
@@ -1895,40 +2594,41 @@
       corps.append(s);
     }
 
-    // 7. Bouton CAT en attente (si dispatch auto désactivé)
+    // 7. Bouton CAT en attente
     if (etat.catEnAttente) {
-      corps.append(creerBtn('📋 Coller la CAT dictée', 'btn-sec', () => ecrireDansCAT(etat.catEnAttente, false)));
+      corps.append(creerBtn('Coller la CAT dictée', 'btn-sec', () => ecrireDansCAT(etat.catEnAttente, false)));
     }
 
-    // 8. Bouton de validation finale (vert si complet, orange si manquant)
+    // 8. Bouton de validation finale
     const labelVal = chk.manquants.length
-      ? `⚠ Valider (manque : ${chk.manquants.join(', ')})`
-      : '✔ Valider le dossier';
+      ? `Valider (manque : ${chk.manquants.join(', ')})`
+      : 'Valider le dossier';
     corps.append(creerBtn(labelVal, chk.manquants.length ? 'btn-warn' : 'btn-ok', validerDossierSecurise));
 
-    // 9. Réglages + outils (repliés par défaut)
+    // 9. Réglages
     if (reglagesOuverts) {
       const cfg = lireCfg();
       const box = document.createElement('div');
       box.className = 'cfg';
-      const opt = (lib, cle) => {
+      const opt = (lib, cleOpt) => {
         const l = document.createElement('label');
         l.textContent = lib;
         const cb = document.createElement('input');
         cb.type = 'checkbox';
-        cb.checked = !!cfg[cle];
-        cb.onchange = () => { ecrireCfg({ ...lireCfg(), [cle]: cb.checked }); majUI(); };
+        cb.checked = !!cfg[cleOpt];
+        cb.onchange = () => { ecrireCfg({ ...lireCfg(), [cleOpt]: cb.checked }); majUI(true); };
         l.append(cb);
         return l;
       };
       box.append(
         opt('Auto-remplissage Stellair', 'stellairAuto'),
+        opt('Popup cockpit si blocage / actes', 'popupBlocageAuto'),
         opt('Hospitalisation NON auto', 'hospitNon'),
         opt('Dispatch auto dictée → CAT', 'dispatchDicteeAuto'),
         opt('Vérifier Diag avant validation', 'exigerDiag'),
         opt('Vérifier Compta avant validation', 'exigerCompta'),
-        creerBtn('📋 Copier diagnostics pour prompt', 'btn-sec', copierListeDiagnosticsPourPrompt),
-        creerBtn('↻ Réappliquer dernière FSE', 'btn-sec', () => {
+        creerBtn('Copier liste diagnostics', 'btn-sec', copierListeDiagnosticsPourPrompt),
+        creerBtn('Réappliquer dernière FSE', 'btn-sec', () => {
           const f = lirePontStellair();
           if (!f) return alert('Aucune FSE Stellair V2 disponible dans le pont.');
           appliquerFSE(f, false);
@@ -1951,22 +2651,30 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = '🧭 Copilote V2.14';
+    titre.className = 'tete-titre';
+    titre.innerHTML = '<span class="dot dot-ok" style="background:#14b8a6"></span><span>Copilote</span><span class="tete-ver">v2.15</span>';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
     const bCfg = document.createElement('button');
-    bCfg.textContent = '⚙';
-    bCfg.onclick = (e) => { e.stopPropagation(); reglagesOuverts = !reglagesOuverts; if (replie) { replie = false; racine.classList.remove('replie'); bPli.textContent = '–'; } majUI(); };
+    bCfg.type = 'button';
+    bCfg.textContent = 'Config';
+    bCfg.onclick = (e) => {
+      e.stopPropagation();
+      reglagesOuverts = !reglagesOuverts;
+      if (replie) { replie = false; racine.classList.remove('replie'); bPli.textContent = '–'; }
+      majUI(true);
+    };
     const bPli = document.createElement('button');
+    bPli.type = 'button';
     bPli.textContent = replie ? '+' : '–';
     const basculerPli = () => {
       replie = !replie;
       racine.classList.toggle('replie', replie);
       bPli.textContent = replie ? '+' : '–';
       if (!replie) {
-        envoyerCmdStellair('ping'); // réveille Stellair dès l'ouverture du panneau sur mobile
-        majUI();
+        envoyerCmdStellair('ping');
+        majUI(true);
       }
     };
     bPli.onclick = (e) => { e.stopPropagation(); basculerPli(); };
@@ -1974,11 +2682,12 @@
     tete.append(titre, actions);
     tete.onclick = basculerPli;
 
-    // Bulle ronde 48×48 sur mobile (posée à côté de 💊 quand repliée, déplie tout le panneau au clic)
+    // Bulle sobre 48×48 sur mobile (à côté du bouton ordonnances quand repliée)
     const bulleMob = document.createElement('button');
+    bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.10';
-    bulleMob.textContent = '🧭';
+    bulleMob.title = 'Copilote V2.15';
+    bulleMob.textContent = 'FSE';
     badgeMob = document.createElement('span');
     badgeMob.className = 'badge-mob';
     bulleMob.append(badgeMob);
@@ -1989,19 +2698,19 @@
     racine.append(bulleMob, tete, corps);
     document.body.appendChild(racine);
 
-    // Sur mobile : un tap en dehors du panneau le replie instantanément en bulle à côté de 💊
+    // Sur mobile : un tap en dehors du panneau et des modales le replie en bulle
     document.addEventListener('pointerdown', (e) => {
-      if (e.isTrusted && estMobile() && !replie && racine?.isConnected && !racine.contains(e.target)) {
+      if (e.isTrusted && estMobile() && !replie && racine?.isConnected && !estCopilote(e.target)) {
         basculerPli();
       }
     }, true);
-    majUI();
+    majUI(true);
   }
 
   /* =========================================================================
      ÉCOUTEURS & POLLING LÉGER
      ========================================================================= */
-  // 1. Réception INSTANTANÉE depuis Stellair V2.3 (FSE + état temps réel de la télécommande)
+  // 1. Réception INSTANTANÉE depuis Stellair V2.17 (FSE + état temps réel de la télécommande)
   document.addEventListener('copilote-v2-fse-maj', () => verifierPontStellair());
   document.addEventListener('copilote-v2-etat-maj', () => majUI());
 
