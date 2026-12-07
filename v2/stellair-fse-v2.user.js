@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.17
-// @description  FSE Stellair accélérée (cotation 350ms + favori auto consult), miroir de déblocage complet (cases à cocher, radios, boutons, alertes), droits patient (ALD/C2S/AME/AT/EXO/AMC), calculette SumUp Solo et interface sobre.
+// @version      2.18
+// @description  FSE Stellair rapide (couleur #2e9678, bouton FSE intelligent qui reprend sur la page bloquée, panneau compact avec SumUp/Clavier en en-tête, miroir filtré Précédent/Suivant/Forçage/Actes, toasts d'alerte et calculette SumUp Solo).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -328,65 +328,228 @@
     return false;
   }
 
-  /* ---------- Miroir enrichi (bénéficiaires + cases à cocher + radios + boutons + alertes) ---------- */
+  /* ---------- Miroir filtré, alertes/toasts, forçages, actes cotés & navigation ---------- */
   let miroir = false;
   let listeMiroir = [];
   let sigMiroir = '';
   let dernierMiroir = 0;
   let activite = Date.now();
   let bloqueeRaison = '';
+  let cacheActesSaisisDOM = [];
+  let cacheBtnViderSeance = null;
+
+  const RE_ALERTE_TEXTE = /d[eé]j[aà]\s+[eé]t[eé]\s+factur[eé]|factur[eé]\s+plusieurs\s+fois|risque\s+d['’][eê]tre\s+rejet[eé]e|index\s+de\s+l['’]acte|est\s+invalide|impossible\s+de|for[cç]age|avertissement|rejet[eé]e|obligatoire/i;
+  const RE_BOUTON_JUNK = /^(Imprimer|Actualiser|Nouveau favori|Rechercher|Aide|D[eé]connexion|Mon compte|Support|SESAM|Date de soins|Feuilles de soins|Patients|T[eé]l[eé]transmission|Comptabilit[eé]|Param[eè]tres|Accueil|Tableau de bord|Masquer|FSE)$/i;
+  const RE_TP_OPTION = /^(Pas de tiers payant|Sur la part AMO|Sur la part AMC|G[eé]n[eé]rer une demande de remboursement)/i;
+  const RE_NAV_PREC = /^Pr[eé]c[eé]dent/i;
+  const RE_NAV_SUIV = /^(Suivant|S[eé]curisation|Valider|Enregistrer|Cr[eé]er|Continuer|OK|Lire la carte Vitale)/i;
+
+  const estDansEnteteOuWidget = (el) => {
+    if (el.closest('#copilote-stellair, #copilote-sumup-modal, header, nav, [class*="header"], [class*="navbar"], [class*="topbar"], [id*="intercom"], [class*="intercom"], [class*="chat-widget"]')) {
+      return true;
+    }
+    if (!modaleOuverte()) {
+      const r = el.getBoundingClientRect();
+      if (r.top < 64 && r.height < 64) return true;
+    }
+    return false;
+  };
 
   function lireAlertesPage() {
     const msgs = [];
     const vus = new Set();
-    const sel = '[role="alert"], .alert, .error, .warning, [class*="warning"], [class*="alert"], [class*="error"], [class*="banner"]';
+    const ajouterMsg = (brut) => {
+      const t = norm(brut).replace(/\s*[×✕]\s*$/, '').trim();
+      if (t.length < 8 || t.length > 220) return;
+      if (/^For[cç]age\(s\)\s+et\s+avertissement\(s\)$/i.test(t)) return;
+      if (vus.has(t)) return;
+      vus.add(t);
+      msgs.push(t);
+    };
+
+    const sel = '[role="alert"], .alert, .error, .warning, .toast, [class*="toast"], [class*="snack"], [class*="warning"], [class*="alert"], [class*="error"], [class*="banner"], [class*="notif"]';
     for (const el of document.querySelectorAll(sel)) {
       if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el)) continue;
+      if ([...el.children].some((c) => visible(c) && RE_ALERTE_TEXTE.test(norm(c.textContent)) && norm(c.textContent).length >= 12)) continue;
+      ajouterMsg(el.textContent);
+    }
+
+    // Secours : capte aussi les toasts orange/rouge sans classe .alert (ex. "L'acte VG a déjà été facturé...")
+    for (const el of document.querySelectorAll('div, p, span, li, label')) {
+      if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el)) continue;
+      if (el.children.length > 3) continue;
       const t = norm(el.textContent);
-      if (t.length >= 6 && t.length <= 180 && !vus.has(t)) {
-        vus.add(t);
-        msgs.push(t);
+      if (t.length >= 16 && t.length <= 200 && RE_ALERTE_TEXTE.test(t)) {
+        if (![...el.children].some((c) => RE_ALERTE_TEXTE.test(norm(c.textContent)))) {
+          ajouterMsg(t);
+        }
       }
     }
-    return msgs.slice(0, 3);
+    return msgs.slice(0, 4);
+  }
+
+  // Cases de forçage NON cochées sur le récapitulatif ("Forçage(s) et avertissement(s)")
+  function casesForcageNonCochees() {
+    const nonCochees = [];
+    for (const inp of document.querySelectorAll('input[type="checkbox"], [role="checkbox"]')) {
+      if (inp.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(inp) || inp.disabled) continue;
+      const estCoche = Boolean(inp.checked || inp.getAttribute('aria-checked') === 'true');
+      if (estCoche) continue;
+      const cont = inp.closest('label') || inp.parentElement?.parentElement || inp.parentElement;
+      const t = norm(cont?.textContent || '');
+      if (RE_TP_OPTION.test(t)) continue;
+      const dansForcage = RE_ALERTE_TEXTE.test(t)
+        || Boolean(cont?.closest('section, div, form')?.textContent?.match(/For[cç]age\(s\)|Tout cocher/i));
+      if (dansForcage && t.length >= 8) {
+        nonCochees.push({ el: inp, texte: t.slice(0, 140) });
+      }
+    }
+    return nonCochees;
+  }
+
+  // Lit les actes déjà cotés dans la carte Récapitulatif à gauche sur la page Actes (ex. VG 30.00 €, VRN 52.50 €)
+  function lireActesSaisis() {
+    cacheActesSaisisDOM = [];
+    cacheBtnViderSeance = null;
+    if (!present('Rechercher un favori')) return { actes: [], peutVider: false };
+
+    const titreSeance = chercher(/^S[eé]ance du \d\d\/\d\d\/\d{4}/i)[0];
+    if (!titreSeance) return { actes: [], peutVider: false };
+
+    // Bouton × bleu dans l'en-tête "Séance du ..." pour vider la séance
+    const barSeance = titreSeance.parentElement;
+    if (barSeance) {
+      const btnsBar = [...barSeance.querySelectorAll('button, a, [role="button"], svg, i')].filter((b) => visible(b) && !b.contains(titreSeance));
+      if (btnsBar.length) cacheBtnViderSeance = cliquable(btnsBar[btnsBar.length - 1]);
+    }
+
+    let carte = titreSeance.parentElement;
+    while (carte && carte !== document.body && !/TOTAL/i.test(carte.textContent || '')) carte = carte.parentElement;
+    if (!carte) return { actes: [], peutVider: Boolean(cacheBtnViderSeance) };
+
+    const lignes = [];
+    const vus = new Set();
+    for (const el of carte.querySelectorAll('tr, li, div')) {
+      if (!visible(el)) continue;
+      const t = norm(el.textContent);
+      const m = t.match(/^([A-Z][A-Z0-9+ ]{0,10}?)\s+(\d+(?:[.,]\d{2}))\s*€$/);
+      if (!m) continue;
+      if (/^Total/i.test(m[1])) continue;
+      // Évite de compter un parent contenant plusieurs lignes
+      if ([...el.children].some((c) => /^\s*[A-Z][A-Z0-9+ ]{0,10}?\s+\d+[.,]\d{2}\s*€\s*$/.test(norm(c.textContent)))) continue;
+      const r = el.getBoundingClientRect();
+      const clePos = `${Math.round(r.top)}:${m[1]}:${m[2]}`;
+      if (vus.has(clePos)) continue;
+      vus.add(clePos);
+      // Cherche l'icône poubelle (dernier contrôle cliquable à droite sur la ligne)
+      const ctrls = [...el.querySelectorAll('button, a, [role="button"], svg, i, mat-icon, .fa-trash, [class*="trash"], [class*="delete"], [class*="remove"]')]
+        .filter((x) => visible(x))
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      const btnSuppr = ctrls.length ? cliquable(ctrls[ctrls.length - 1]) : null;
+      lignes.push({ code: m[1].trim(), montant: m[2].replace('.', ',') + ' €', btnSuppr });
+    }
+
+    cacheActesSaisisDOM = lignes;
+    return {
+      actes: lignes.map((x, i) => ({ i, code: x.code, montant: x.montant, peutSupprimer: Boolean(x.btnSuppr) })),
+      peutVider: Boolean(cacheBtnViderSeance),
+    };
+  }
+
+  function trouverNavStellair() {
+    const zone = modaleOuverte() || document.body;
+    let btnPrec = null;
+    let btnSuiv = null;
+
+    const candidats = [];
+    for (const el of zone.querySelectorAll('button, [role="button"], a[href], input[type="button"], input[type="submit"]')) {
+      if (estDansEnteteOuWidget(el) || !visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const txt = norm(el.value || el.textContent);
+      if (!txt || txt.length > 48) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      candidats.push({ el, txt, top: r.top, left: r.left });
+    }
+
+    const precs = candidats.filter((c) => RE_NAV_PREC.test(c.txt)).sort((a, b) => b.top - a.top);
+    if (precs.length) btnPrec = precs[0];
+
+    const suivs = candidats.filter((c) => RE_NAV_SUIV.test(c.txt) && !/^Tout cocher$/i.test(c.txt)).sort((a, b) => b.top - a.top || b.left - a.left);
+    if (suivs.length) btnSuiv = suivs[0];
+
+    return {
+      precedent: btnPrec ? { el: btnPrec.el, label: btnPrec.txt.replace(/\s+/g, ' ').slice(0, 32) } : null,
+      suivant: btnSuiv ? { el: btnSuiv.el, label: btnSuiv.txt.replace(/\s+/g, ' ').slice(0, 32) } : null,
+    };
   }
 
   function candidatsPage() {
     const res = [];
     const vus = new Set();
-    const ajouter = (t, el, type, checked = false) => {
-      const k = `${type}:${t.slice(0, 48)}`;
-      if (t && !vus.has(k)) { vus.add(k); res.push({ t: t.slice(0, 48), el, type, perso: type === 'perso', checked }); }
-    };
-    const benefs = lignesBeneficiaires();
-    for (const b of benefs) ajouter(b.texte, b.el, 'perso');
-
-    const zone = modaleOuverte() || document.body;
-
-    // 1. Cases à cocher et radios visibles (ex. « Tout cocher », ALD, Accident du travail…)
-    for (const inp of zone.querySelectorAll('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"]')) {
-      if (inp.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(inp) || inp.disabled) continue;
-      const lbl = inp.closest('label') || inp.parentElement;
-      const t = norm(lbl?.textContent || inp.getAttribute('aria-label') || '');
-      if (t && t.length <= 65) {
-        const isChecked = Boolean(inp.checked || inp.getAttribute('aria-checked') === 'true');
-        ajouter(t, lbl || inp, 'check', isChecked);
+    const ajouter = (t, el, type, checked = false, group = 'form') => {
+      const clean = norm(t).slice(0, 72);
+      const k = `${type}:${group}:${clean}`;
+      if (clean && !vus.has(k)) {
+        vus.add(k);
+        res.push({ t: clean, el, type, group, perso: type === 'perso', checked });
       }
+    };
+
+    const benefs = lignesBeneficiaires();
+    for (const b of benefs) ajouter(b.texte, b.el, 'perso', false, 'perso');
+
+    const mod = modaleOuverte();
+    const zone = mod || document.body;
+    const nav = trouverNavStellair();
+    const navEls = new Set([nav.precedent?.el, nav.suivant?.el].filter(Boolean));
+
+    // 1. Bouton « Tout cocher » prioritaire tout en haut si présent (Forçage récapitulatif)
+    for (const el of zone.querySelectorAll('button, [role="button"], a')) {
+      if (estDansEnteteOuWidget(el) || !visible(el) || el.disabled) continue;
+      const txt = norm(el.textContent);
+      if (/^Tout cocher$/i.test(txt)) ajouter(txt, el, 'btn', false, 'forcage');
     }
 
-    // 2. Boutons visibles (triés du bas vers le haut pour mettre Suivant/Valider/Sécuriser en tête)
+    // 2. Cases à cocher et radios métier visibles (groupées : forcage / form / tp)
+    for (const inp of zone.querySelectorAll('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"]')) {
+      if (estDansEnteteOuWidget(inp) || !visible(inp) || inp.disabled) continue;
+      const lbl = inp.closest('label') || inp.parentElement;
+      let t = norm(lbl?.textContent || inp.getAttribute('aria-label') || '');
+      if (!t || t.length < 2) {
+        const next = inp.nextElementSibling;
+        if (next) t = norm(next.textContent);
+      }
+      if (!t || t.length > 140) continue;
+      const isChecked = Boolean(inp.checked || inp.getAttribute('aria-checked') === 'true');
+      let group = 'form';
+      if (RE_TP_OPTION.test(t)) group = 'tp';
+      else if (RE_ALERTE_TEXTE.test(t) || Boolean(lbl?.closest('section, div')?.textContent?.match(/For[cç]age\(s\)|Tout cocher/i))) {
+        group = 'forcage';
+      }
+      ajouter(t, lbl || inp, 'check', isChecked, group);
+    }
+
+    // 3. Boutons métier utiles (modale, forçage, actions clés — JAMAIS la barre du haut ni Imprimer/Actualiser/emoji)
     const boutons = [];
     for (const el of zone.querySelectorAll('button, [role="button"], a[href], input[type="button"], input[type="submit"]')) {
-      if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el) || el.disabled) continue;
+      if (estDansEnteteOuWidget(el) || navEls.has(el) || !visible(el) || el.disabled) continue;
+      const txt = norm(el.value || el.textContent);
+      if (txt.length < 2 || txt.length > 56) continue;
+      if (!/[A-Za-zÀ-ÿ0-9]{2,}/.test(txt)) continue; // exclut boutons emoji / icône pure
+      if (RE_BOUTON_JUNK.test(txt)) continue;
+      if (RE_NAV_PREC.test(txt) || RE_NAV_SUIV.test(txt) || /^Tout cocher$/i.test(txt)) continue;
+      // Hors modale, ne garde que les vrais boutons métier (jamais les liens de menu/table/favoris déjà gérés)
+      if (!mod && !/^(Ajouter un r[eè]glement|Forcer|Annuler|Oui|Non|Modifier|Supprimer|S[eé]lectionner|Choisir|Confirmer|Fermer|Ignorer|Passer|Retour|R[eé]essayer)/i.test(txt)) {
+        continue;
+      }
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) boutons.push({ el, top: r.top });
+      if (r.width > 0 && r.height > 0) boutons.push({ el, txt, top: r.top });
     }
     boutons.sort((a, b) => b.top - a.top);
-    for (const { el } of boutons) {
-      const txt = norm(el.value || el.textContent);
-      if (txt.length >= 2) ajouter(txt, el, 'btn');
+    for (const { el, txt } of boutons) {
+      ajouter(txt, el, 'btn', false, mod ? 'modal' : 'action');
     }
-    return res.slice(0, 16);
+    return res.slice(0, 18);
   }
 
   function rafraichirMiroir(force) {
@@ -1335,7 +1498,7 @@
     act.style.cssText = 'display:flex;gap:6px';
     act.append(
       bouton('Effacer', 'flex:1;padding:10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#475569;font-size:13px;font-weight:600;cursor:pointer', () => taper('C')),
-      bouton('Encaisser', 'flex:2;padding:10px;border:0;border-radius:9px;background:#0f766e;color:#fff;font-size:13px;font-weight:700;cursor:pointer', lancer),
+      bouton('Encaisser', 'flex:2;padding:10px;border:0;border-radius:9px;background:#2e9678;color:#fff;font-size:13px;font-weight:700;cursor:pointer', lancer),
     );
 
     const onKey = (e) => {
@@ -1362,12 +1525,14 @@
     const surPopupIk = Boolean(trouverPopupIk());
     const favs = surPageActes ? detecterFavorisActes() : [];
     const totActes = surPageActes ? (totalActes() || 0) : 0;
+    const saisis = surPageActes ? lireActesSaisis() : { actes: [], peutVider: false };
+    const nav = trouverNavStellair();
     const droitsRaw = [...new Set(`${resume.motif || ''}+${motifActuel || ''}+${resume.ald ? 'ALD' : ''}`.split('+').filter(Boolean))];
     if (/mutuelle|amc/i.test(document.body?.innerText || '') && (resume.amc && resume.amc !== '0,00 €' && resume.amc !== '?')) {
       if (!droitsRaw.includes('AMC')) droitsRaw.push('AMC');
     }
     const alertes = lireAlertesPage();
-    if (miroir) listeMiroir = candidatsPage();
+    if (miroir || bloqueeRaison) listeMiroir = candidatsPage();
 
     GM_setValue(CLE_ETAT_GM, {
       vivantAt: maintenant,
@@ -1400,11 +1565,19 @@
       surPopupIk,
       totalActes: totActes,
       favorisActes: favs,
+      actesSaisis: saisis.actes,
+      peutViderSeance: saisis.peutVider,
+      nav: {
+        precedent: nav.precedent?.label || '',
+        suivant: nav.suivant?.label || '',
+      },
       surChoixBenef: lignesBeneficiaires().length >= 1,
       attentePaiement: Boolean((flux && flux.attente) || (!flux && cb > 0 && finVisible())),
       surPagePaiement: Boolean(pagePaiement() && !(flux && !flux.manuel && flux.choix)),
       miroirActif: miroir,
-      miroir: miroir ? listeMiroir.map((x, i) => ({ i, t: x.t, type: x.type, perso: x.perso, checked: x.checked })) : [],
+      miroir: (miroir || bloqueeRaison)
+        ? listeMiroir.map((x, i) => ({ i, t: x.t, type: x.type, group: x.group || 'form', perso: x.perso, checked: x.checked }))
+        : [],
       resume: {
         total: resume.total || '',
         patient: resume.patient || '',
@@ -1663,7 +1836,10 @@
       nom: 'récapitulatif',
       detecte: () => present(/^Facturation - /),
       action: async () => {
-        if (present('Tout cocher')) stop('Avertissement sur le récapitulatif : vérifie puis Sécurisation');
+        const forcages = casesForcageNonCochees();
+        if (forcages.length) {
+          stop(`Forçage requis : ${forcages[0].texte}`);
+        }
         const recap = lireRecap(document.body.innerText);
         if (recap.total === '0,00 €') stop('Total facture à 0 € : aucune cotation');
         const idNow = lireIdentitePatient();
@@ -1785,10 +1961,16 @@
     return present(re);
   }
 
-  function sauterPages() {
-    if (!flux.faits.includes('carte')) flux.faits.push('carte');
-    if (ETAPES.slice(4).some((e) => e.detecte())) {
-      for (const n of ['bénéficiaire', 'fse']) if (!flux.faits.includes(n)) flux.faits.push(n);
+  function sauterPagesAvantActuelle() {
+    if (!flux) return;
+    const idx = ETAPES.findIndex((e) => e.detecte());
+    if (idx > 0) {
+      // Marque uniquement les étapes AVANT la page courante comme faites, et laisse la page courante prête à tourner
+      flux.faits = ETAPES.slice(0, idx).map((e) => e.nom);
+    } else if (idx === 0) {
+      flux.faits = [];
+    } else if (!present('Lire la carte Vitale') && !modaleOuverte()) {
+      if (!flux.faits.includes('carte')) flux.faits.push('carte');
     }
   }
 
@@ -1796,38 +1978,70 @@
     if (!flux) return;
     flux.pause = true;
     sauver();
-    afficher('⏸ En pause');
+    afficher('En pause');
+  }
+  function bloquerSurPage(msg, nomEtape = '') {
+    const propreMsg = String(msg || '').replace(/^⚠\s*/, '');
+    if (!flux) {
+      flux = { debut: Date.now(), faits: [], manuel: false, pause: true };
+    }
+    if (nomEtape) flux.faits = flux.faits.filter((n) => n !== nomEtape);
+    flux.pause = true;
+    sauver();
+    montrerMiroir(propreMsg);
+    afficher(`En pause : ${propreMsg}`);
   }
   function reprendre() {
-    if (!flux) return;
+    if (!flux) return demarrer(false, false);
     flux.pause = false;
+    flux.manuel = false;
     flux.debut = Date.now();
     activite = Date.now();
     miroir = false;
-    sauterPages();
+    bloqueeRaison = '';
+    sauterPagesAvantActuelle();
     sauver();
-    afficher('FSE : reprise…');
+    afficher('Reprise FSE…');
   }
 
+  // Bouton FSE unique et intelligent :
+  // - Sur l'accueil ("Lire la carte Vitale") -> démarre du début
+  // - Sur une page déjà en cours ou bloquée -> reprend pile depuis cette page !
   function demarrer(ici = false, manuel = false) {
-    flux = { debut: Date.now(), faits: manuel ? [...TOUTES_SAUF_FIN] : [], manuel };
-    motifActuel = lireMotifs();
+    if (!manuel && flux && flux.pause) {
+      return reprendre();
+    }
+    const idxCourant = ETAPES.findIndex((e) => e.detecte());
+    const surPageInterne = !manuel && (ici || idxCourant > 0 || (!present('Lire la carte Vitale') && !modaleOuverte()));
+
+    flux = {
+      debut: Date.now(),
+      faits: manuel ? [...TOUTES_SAUF_FIN] : (idxCourant > 0 ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
+      manuel,
+    };
+    const mNow = lireMotifs();
+    if (mNow || !surPageInterne) motifActuel = mNow;
     const id = lireIdentitePatient();
-    ddnActuelle = id.ddn;
-    nomActuel = id.nom;
+    if (id.ddn || !surPageInterne) ddnActuelle = id.ddn;
+    if (id.nom || !surPageInterne) nomActuel = id.nom;
     pasDdnActive = lireDdnSomelogActive();
     miroir = false;
     bloqueeRaison = '';
     activite = Date.now();
-    noter(ddnActuelle ? { ddn: ddnActuelle, identite: nomActuel } : {}, true);
-    fixerCb(0);
-    if (sumupEtat.statut !== 'attente') {
-      sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
-      try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
+
+    if (!surPageInterne) {
+      noter(ddnActuelle ? { ddn: ddnActuelle, identite: nomActuel } : {}, true);
+      fixerCb(0);
+      if (sumupEtat.statut !== 'attente') {
+        sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
+        try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
+      }
+    } else if (ddnActuelle) {
+      noter({ ddn: ddnActuelle, identite: nomActuel });
     }
-    if (ici || (!present('Lire la carte Vitale') && !modaleOuverte())) sauterPages();
+    if (surPageInterne) sauterPagesAvantActuelle();
     sauver();
-    afficher(manuel ? 'Mode manuel : pont actif' : 'FSE en cours…');
+    afficher(manuel ? 'Mode manuel : pont actif' : (surPageInterne ? `FSE : reprise (${etapeVisibleActuelle() || 'page courante'})…` : 'FSE en cours…'));
   }
 
   function terminer(msg) {
@@ -1876,9 +2090,44 @@
       }
       case 'suivant_actes': {
         forcerSuivantActes = true;
-        if (!flux && present('Rechercher un favori')) {
+        if ((!flux || flux.pause) && present('Rechercher un favori')) {
           const b = plusBas(chercher(/^Suivant/));
           if (b) cliquer(cliquable(b), true);
+        }
+        break;
+      }
+      case 'cliquer_precedent': {
+        const nav = trouverNavStellair();
+        if (nav.precedent?.el) {
+          cliquer(cliquable(nav.precedent.el), true);
+          bloqueeRaison = '';
+          setTimeout(() => rafraichirMiroir(true), 350);
+        }
+        break;
+      }
+      case 'cliquer_suivant': {
+        const nav = trouverNavStellair();
+        if (nav.suivant?.el) {
+          cliquer(cliquable(nav.suivant.el), true);
+          bloqueeRaison = '';
+          setTimeout(() => rafraichirMiroir(true), 350);
+        }
+        break;
+      }
+      case 'supprimer_acte': {
+        lireActesSaisis();
+        const a = cacheActesSaisisDOM[cmd.payload?.index];
+        if (a?.btnSuppr) {
+          cliquer(a.btnSuppr, true);
+          setTimeout(() => publierEtatLive(true), 300);
+        }
+        break;
+      }
+      case 'vider_seance': {
+        lireActesSaisis();
+        if (cacheBtnViderSeance) {
+          cliquer(cacheBtnViderSeance, true);
+          setTimeout(() => publierEtatLive(true), 300);
         }
         break;
       }
@@ -1995,7 +2244,7 @@
       if (e instanceof Arret && e.message === PAUSE) {
         if (flux) { flux.faits = flux.faits.filter((n) => n !== etape.nom); sauver(); }
       } else {
-        terminer(e instanceof Arret ? '⚠ ' + e.message : 'Erreur : ' + e.message);
+        bloquerSurPage(e instanceof Arret ? e.message : 'Erreur : ' + e.message, etape.nom);
       }
     }
     activite = Date.now();
@@ -2010,7 +2259,17 @@
     .observe(document.body, { childList: true, subtree: true });
   setInterval(() => tick(false), 250);
 
-  /* ---------- Panneau UI réductible en bulle ⚡ (ne gêne plus le milieu de l'écran) ---------- */
+  /* ---------- Panneau UI compact vert #2e9678 (jamais écrasé, SumUp/Clavier en en-tête) ---------- */
+  if (!document.getElementById('copilote-stellair-css')) {
+    const stCss = document.createElement('style');
+    stCss.id = 'copilote-stellair-css';
+    stCss.textContent = `
+      #copilote-stellair, #copilote-stellair * { box-sizing: border-box; }
+      #copilote-stellair > *, #copilote-stellair .st-body > *, #copilote-stellair .st-mir-scroll > * { flex-shrink: 0; }
+    `;
+    document.head.appendChild(stCss);
+  }
+
   const CLE_REPLIE = 'copilote-v2-stellair-replie';
   const estMobileStellair = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 760;
   let replie = (() => {
@@ -2032,7 +2291,7 @@
   function appliquerStylePanneau() {
     if (replie) {
       Object.assign(panneau.style, {
-        position: 'fixed', right: '10px', bottom: '72px', top: 'auto', zIndex: 99999,
+        position: 'fixed', right: '10px', bottom: '108px', top: 'auto', zIndex: 99999,
         width: '46px', height: '46px', padding: '0', border: '0', borderRadius: '999px',
         background: 'transparent', boxShadow: 'none', display: 'flex',
         flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -2040,11 +2299,11 @@
       });
     } else {
       Object.assign(panneau.style, {
-        position: 'fixed', right: '10px', bottom: '72px', top: 'auto', zIndex: 99999,
-        width: '190px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '6px',
-        padding: '8px', background: '#fff', border: '2px solid #2e9678', borderRadius: '12px',
-        boxShadow: '0 4px 14px rgba(0,0,0,.2)', font: '13px/1.3 system-ui, sans-serif',
-        maxHeight: '72vh', overflowY: 'auto', alignItems: 'stretch', justifyContent: 'flex-start',
+        position: 'fixed', right: '10px', bottom: '108px', top: 'auto', zIndex: 99999,
+        width: '214px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '0',
+        padding: '0', background: '#fff', border: '2px solid #2e9678', borderRadius: '11px',
+        boxShadow: '0 6px 20px rgba(0,0,0,.18)', font: '12.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+        maxHeight: '72vh', overflow: 'hidden', alignItems: 'stretch', justifyContent: 'flex-start',
       });
     }
   }
@@ -2055,6 +2314,7 @@
 
   const bouton = (texte, style, action) => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = texte;
     b.style.cssText = style;
     b.onclick = action;
@@ -2067,9 +2327,9 @@
 
     if (replie) {
       const fondBulle = (flux && flux.attente) || (!flux && cb > 0 && finVisible()) || bloqueeRaison
-        ? '#d97706'
-        : flux ? '#1d4ed8' : '#0f766e';
-      const bulle = bouton('FSE', `width:46px;height:46px;border-radius:999px;border:0;background:${fondBulle};color:#fff;font-size:12px;font-weight:700;letter-spacing:.02em;cursor:pointer;box-shadow:0 3px 10px rgba(15,23,42,.26);display:flex;align-items:center;justify-content:center;`, () => fixerReplie(false));
+        ? '#e08a00'
+        : flux ? '#2f6fd6' : '#2e9678';
+      const bulle = bouton('FSE', `width:46px;height:46px;border-radius:999px;border:0;background:${fondBulle};color:#fff;font-size:12px;font-weight:700;letter-spacing:.03em;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.24);display:flex;align-items:center;justify-content:center;`, () => fixerReplie(false));
       bulle.title = `Ouvrir FSE v${VERSION}`;
       panneau.append(bulle);
       publierEtatLive(true);
@@ -2077,68 +2337,99 @@
     }
 
     const st = (fond, texte = '#fff', plus = '') => `padding:7px 9px;border:0;border-radius:7px;background:${fond};color:${texte};font-weight:600;font-size:12px;cursor:pointer;${plus}`;
+    const apiActive = lireCfg().sumupAuto !== false;
+    const suConnecte = sumupConnecte();
 
+    // En-tête vert #2e9678 compact : titre + petits boutons SumUp ON/OFF, Clavier, Config, –
     const entete = document.createElement('div');
-    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:700;color:#0f172a;font-size:12px;cursor:pointer;padding-bottom:4px;border-bottom:1px solid #e2e8f0';
+    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px;padding:6px 8px;background:#2e9678;color:#fff;font-weight:700;font-size:12px;user-select:none';
     const titreEnt = document.createElement('span');
-    titreEnt.textContent = `Stellair · v${VERSION}`;
+    titreEnt.textContent = 'FSE';
+    titreEnt.title = `Stellair v${VERSION}`;
+    titreEnt.style.cssText = 'cursor:pointer;letter-spacing:.2px';
     titreEnt.onclick = () => fixerReplie(true);
+
     const cmds = document.createElement('span');
-    cmds.style.cssText = 'display:flex;gap:4px;align-items:center';
+    cmds.style.cssText = 'display:flex;gap:3px;align-items:center';
+    const bSu = bouton(
+      apiActive ? 'SumUp' : 'SumUp off',
+      apiActive
+        ? 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.24);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:700;padding:2px 5px'
+        : 'border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.15);color:rgba(255,255,255,.78);border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 5px',
+      () => { const c = lireCfg(); ecrireCfg({ ...c, sumupAuto: !apiActive }); dessiner(); },
+    );
+    bSu.title = apiActive ? 'API SumUp active (cliquer pour couper)' : 'API SumUp coupée (cliquer pour activer)';
+    cmds.append(bSu);
+
+    if (apiActive && suConnecte) {
+      const bClav = bouton(
+        'Clavier',
+        'border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.16);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 5px',
+        demanderMontantSumUpManuel,
+      );
+      bClav.title = 'Encaissement manuel SumUp Solo';
+      cmds.append(bClav);
+    }
+
     cmds.append(
-      bouton('Config', 'border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 6px', () => {
+      bouton('⚙', 'border:0;background:rgba(255,255,255,.18);color:#fff;border-radius:5px;cursor:pointer;font-size:11px;padding:2px 5px', () => {
         reglagesOuverts = !reglagesOuverts;
         dessiner();
       }),
-      bouton('–', 'border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:5px;cursor:pointer;font-size:12px;font-weight:700;padding:1px 6px', () => fixerReplie(true)),
+      bouton('–', 'border:0;background:rgba(255,255,255,.18);color:#fff;border-radius:5px;cursor:pointer;font-size:12px;font-weight:700;padding:1px 6px', () => fixerReplie(true)),
     );
     entete.append(titreEnt, cmds);
     panneau.append(entete);
+
+    const body = document.createElement('div');
+    body.className = 'st-body';
+    body.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:calc(72vh - 34px)';
+    panneau.append(body);
 
     const ddnAffichee = resume.ddn || ddnActuelle;
     const nomAffiche = resume.identite || nomActuel;
     if (ddnAffichee || nomAffiche) {
       const concorde = pasDdnActive && ddnAffichee ? pasDdnActive === ddnAffichee : null;
       const boxId = document.createElement('div');
-      boxId.style.cssText = `font-size:11px;padding:5px 7px;border-radius:8px;white-space:pre-line;font-weight:600;${
+      boxId.style.cssText = `font-size:11px;padding:5px 7px;border-radius:7px;white-space:pre-line;font-weight:600;${
         concorde === false
           ? 'background:#fdeaea;color:#9c1c1c;border:1px solid #f5b5b5'
           : 'background:#e8f6ee;color:#1a6d3c;border:1px solid #9dd9b6'
       }`;
       boxId.textContent = [
-        `👤 ${nomAffiche || 'Patient sélectionné'}`,
-        ddnAffichee && `Né(e) : ${ddnAffichee}`,
-        concorde === true ? '✅ Concordant Somelog' : concorde === false ? `⚠ Somelog : ${pasDdnActive}` : '',
+        `${nomAffiche || 'Patient'}${ddnAffichee ? ' (' + ddnAffichee + ')' : ''}`,
+        concorde === true ? 'Concordant Somelog' : concorde === false ? `Somelog : ${pasDdnActive}` : '',
       ].filter(Boolean).join('\n');
-      panneau.append(boxId);
+      body.append(boxId);
     } else if (pasDdnActive) {
       const badge = document.createElement('div');
       badge.textContent = `Cible PAS : ${pasDdnActive}`;
       badge.style.cssText = 'font-size:11px;padding:3px 6px;border-radius:6px;background:#eef6ff;color:#1d4e89;text-align:center;font-weight:600';
-      panneau.append(badge);
+      body.append(badge);
     }
 
     if (surChoixBenef && pasDdnActive && (!flux || flux.manuel || flux.pause)) {
-      panneau.append(bouton(`👤 Choisir ${pasDdnActive}`, st('#4287d0', '#fff', 'font-size:12px;padding:6px'), async () => {
+      body.append(bouton(`Choisir ${pasDdnActive}`, st('#2f6fd6', '#fff', 'font-size:11.5px;padding:6px'), async () => {
         const res = await selectionnerBeneficiaireParDdn(pasDdnActive, true);
-        afficher(res.ok ? `Patient ${res.nom || res.ddn} choisi ✔` : `⚠ ${res.raison}`);
+        afficher(res.ok ? `Patient ${res.nom || res.ddn} choisi` : res.raison);
       }));
     }
 
     if (reglagesOuverts) {
       const cfg = lireCfg();
       const box = document.createElement('div');
-      box.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11px;padding:6px;background:#f5f7fa;border-radius:8px';
+      box.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11px;padding:6px;background:#f5f7fa;border-radius:7px;border:1px solid #e2e8f0';
       const champ = (label, cle) => {
         const l = document.createElement('label');
-        l.textContent = label + ' ';
+        l.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
+        l.textContent = label;
         const inp = document.createElement('input');
         inp.type = 'number';
-        inp.step = '200';
+        inp.step = '100';
         inp.value = cfg[cle];
-        inp.style.cssText = 'width:62px;padding:2px 4px;border:1px solid #ccc;border-radius:4px';
+        inp.style.cssText = 'width:58px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:4px';
         inp.onchange = () => {
-          const n = Math.max(400, parseInt(inp.value, 10) || DEFAUT_CFG[cle]);
+          const n = Math.max(200, parseInt(inp.value, 10) || DEFAUT_CFG[cle]);
           ecrireCfg({ ...lireCfg(), [cle]: n });
         };
         l.append(inp);
@@ -2149,95 +2440,77 @@
       cbAuto.type = 'checkbox';
       cbAuto.checked = cfg.autoBeneficiaire !== false;
       cbAuto.onchange = () => ecrireCfg({ ...lireCfg(), autoBeneficiaire: cbAuto.checked });
-      chkAuto.append(cbAuto, ' Auto bénéficiaire (DDN)');
-
-      const chkSumup = document.createElement('label');
-      const cbSumup = document.createElement('input');
-      cbSumup.type = 'checkbox';
-      cbSumup.checked = cfg.sumupAuto !== false;
-      cbSumup.onchange = () => { ecrireCfg({ ...lireCfg(), sumupAuto: cbSumup.checked }); dessiner(); };
-      chkSumup.append(cbSumup, ' SumUp API auto (CB)');
+      chkAuto.append(cbAuto, ' Auto bénéficiaire');
 
       box.append(
         chkAuto,
-        chkSumup,
-        champ('ALD max (ms):', 'attenteAldMs'),
-        champ('Actes (ms):', 'stableActesMs'),
+        champ('ALD (ms)', 'attenteAldMs'),
+        champ('Actes (ms)', 'stableActesMs'),
         bouton(
-          sumupConnecte() ? `⚙ SumUp (${getSumUpVal('lecteur_nom') || 'configuré'})` : '⚙ Configurer SumUp Solo',
-          'padding:6px;border:1px solid #2f6fd6;border-radius:7px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:700;cursor:pointer',
-          ouvrirModalConfigSumUp
+          suConnecte ? `SumUp (${getSumUpVal('lecteur_nom') || 'configuré'})` : 'Configurer SumUp Solo',
+          'padding:5px;border:1px solid #2e9678;border-radius:6px;background:#f0fdfa;color:#115e59;font-size:11px;font-weight:600;cursor:pointer',
+          ouvrirModalConfigSumUp,
         ),
       );
-      panneau.append(box);
+      body.append(box);
     }
 
     if ((flux && flux.attente) || (!flux && cb > 0 && finVisible())) {
       const q = document.createElement('div');
       q.textContent = `Paiement ${eur(cb)} :`;
-      q.style.cssText = 'font-weight:700;color:#222';
-      panneau.append(q);
+      q.style.cssText = 'font-weight:700;color:#1d2a3a;font-size:12px';
+      body.append(q);
       for (const [cle, m] of Object.entries(MODES)) {
-        panneau.append(bouton(m.bouton, st(m.sumup ? '#2a9d5c' : '#4287d0'), () => choisirMode(cle)));
+        body.append(bouton(m.bouton, st(m.sumup ? '#2e9678' : '#2f6fd6'), () => choisirMode(cle)));
       }
-      panneau.append(bouton('Plus tard', 'padding:5px;border:1px solid #999;border-radius:8px;background:#fff;color:#333;cursor:pointer', () => choisirMode('plus tard')));
+      body.append(bouton('Plus tard', 'padding:5px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font-size:11.5px;cursor:pointer', () => choisirMode('plus tard')));
     }
 
     if (pagePaiement() && !(flux && !flux.manuel && flux.choix)) {
-      panneau.append(bouton('✔ Valider paiement', st('#2a9d5c'), validerPaiement));
+      body.append(bouton('Valider paiement', st('#2e9678'), validerPaiement));
     }
 
-    if (surActes && flux && !flux.manuel) {
-      panneau.append(bouton('⏭ Suivant maintenant', st('#2e9678'), () => { forcerSuivantActes = true; }));
+    if (surActes && flux && !flux.manuel && !flux.pause) {
+      body.append(bouton('Suivant maintenant', st('#2e9678'), () => { forcerSuivantActes = true; }));
     }
 
-    if (!flux) {
-      panneau.append(
-        bouton('▶ FSE', st('#2e9678', '#fff', 'padding:10px'), () => demarrer(false)),
-        bouton('▶ Ici', 'padding:6px;border:1px solid #2e9678;border-radius:8px;background:#fff;color:#2e9678;font-weight:600;cursor:pointer', () => demarrer(true)),
-        bouton('✋ Manuel (pont seul)', 'padding:6px;border:1px solid #4287d0;border-radius:8px;background:#fff;color:#4287d0;font-weight:600;cursor:pointer', () => demarrer(true, true)),
+    // Boutons principaux : juste FSE (intelligent) + petit Manuel (sans emoji), ou Pause / Stop
+    if (!flux || flux.pause) {
+      const rowMain = document.createElement('div');
+      rowMain.style.cssText = 'display:flex;gap:5px;align-items:stretch';
+      const bFse = bouton(
+        flux?.pause ? 'Reprendre FSE' : 'FSE',
+        st('#2e9678', '#fff', 'flex:2;padding:9px 8px;font-size:13px;font-weight:700'),
+        () => demarrer(false, false),
       );
+      const bMan = bouton(
+        flux?.pause ? 'Stop' : 'Manuel',
+        flux?.pause
+          ? 'flex:1;padding:6px 5px;border:1px solid #e11d48;border-radius:7px;background:#fff;color:#be123c;font-size:11px;font-weight:600;cursor:pointer'
+          : 'flex:1;padding:6px 5px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#475569;font-size:11px;font-weight:600;cursor:pointer',
+        () => (flux?.pause ? terminer('Arrêté') : demarrer(true, true)),
+      );
+      rowMain.append(bFse, bMan);
+      body.append(rowMain);
     } else {
-      panneau.append(
-        flux.pause
-          ? bouton('⏵ Reprendre', st('#2a9d5c'), reprendre)
-          : bouton('⏸ Pause', st('#e08a00'), mettreEnPause),
-        bouton('■ Stop', 'padding:4px;border:1px solid #c33;border-radius:8px;background:#fff;color:#c33;cursor:pointer', () => terminer('Arrêté')),
+      const rowRun = document.createElement('div');
+      rowRun.style.cssText = 'display:flex;gap:5px';
+      rowRun.append(
+        bouton('Pause', st('#e08a00', '#fff', 'flex:1;padding:7px'), mettreEnPause),
+        bouton('Stop', 'flex:1;padding:7px;border:1px solid #e11d48;border-radius:7px;background:#fff;color:#be123c;font-weight:600;font-size:12px;cursor:pointer', () => terminer('Arrêté')),
       );
+      body.append(rowRun);
     }
 
-    // Bloc SumUp Solo : bascule API ON/OFF + état temps réel + relance même somme + calculette manuelle
+    // Statut SumUp compact (uniquement si action/statut en cours ou plusieurs lecteurs)
     const montantActif = sumupEtat.montant > 0 ? sumupEtat.montant : cb;
-    const apiActive = lireCfg().sumupAuto !== false;
-    const toggleStyle = apiActive
-      ? 'padding:5px;border:1px solid #99f6e4;border-radius:7px;background:#f0fdfa;color:#115e59;font-size:11px;font-weight:700;cursor:pointer'
-      : 'padding:5px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#475569;font-size:11px;font-weight:600;cursor:pointer';
-    panneau.append(bouton(
-      apiActive ? 'SumUp API : Actif' : 'SumUp API : Manuel',
-      toggleStyle,
-      () => { const c = lireCfg(); ecrireCfg({ ...c, sumupAuto: !apiActive }); dessiner(); }
-    ));
-
-    if (!apiActive) {
-      if (cb > 0) {
-        const sumup = document.createElement('div');
-        sumup.textContent = `À encaisser : ${eur(cb)}`;
-        sumup.style.cssText = 'padding:6px;border-radius:7px;background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;font-weight:700;text-align:center;font-size:13px';
-        panneau.append(sumup);
-      }
-    } else if (!sumupConnecte()) {
-      if (cb > 0) {
-        const sumup = document.createElement('div');
-        sumup.textContent = `CB : ${eur(cb)}`;
-        sumup.style.cssText = 'padding:6px;border-radius:7px;background:#f0fdfa;color:#115e59;font-weight:700;text-align:center;font-size:13px';
-        panneau.append(sumup);
-      }
-      panneau.append(bouton('Configurer SumUp Solo', 'padding:6px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#0f172a;font-size:11px;font-weight:600;cursor:pointer', ouvrirModalConfigSumUp));
-    } else {
+    if (apiActive && !suConnecte) {
+      body.append(bouton('Configurer SumUp Solo', 'padding:5px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#1e293b;font-size:11px;font-weight:600;cursor:pointer', ouvrirModalConfigSumUp));
+    } else if (apiActive && suConnecte) {
       const lecteurs = lireLecteursCache().filter((r) => r.status === 'paired');
       if (lecteurs.length >= 2) {
         const selRapide = document.createElement('select');
-        selRapide.style.cssText = 'width:100%;padding:4px 6px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:11px;color:#0f172a';
+        selRapide.style.cssText = 'width:100%;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:11px;color:#0f172a';
         const actuel = getSumUpVal('lecteur');
         for (const r of lecteurs) {
           const o = document.createElement('option');
@@ -2250,64 +2523,88 @@
           const r = lecteurs.find((x) => x.id === selRapide.value);
           if (r) { setSumUpVal('lecteur', r.id); setSumUpVal('lecteur_nom', r.name || 'Solo'); dessiner(); }
         };
-        panneau.append(selRapide);
+        body.append(selRapide);
       }
       if (sumupEtat.statut === 'attente') {
         const boxSu = document.createElement('div');
         boxSu.style.cssText = 'padding:6px;border-radius:7px;background:#fffbeb;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:600;text-align:center;white-space:pre-line';
         boxSu.textContent = `SumUp ${eur(montantActif)}\n${sumupEtat.detail || 'En attente carte…'}`;
-        panneau.append(boxSu);
-        panneau.append(
-          bouton(`Relancer ${eur(montantActif)}`, st('#1d4ed8', '#fff', 'padding:6px'), () => envoyerSumUp(montantActif, true)),
-          bouton('Annuler sur Solo', 'padding:5px;border:1px solid #fca5a5;border-radius:7px;background:#fff;color:#b91c1c;font-size:11px;font-weight:600;cursor:pointer', () => annulerSumUpSolo(false)),
+        body.append(boxSu);
+        const rSu = document.createElement('div');
+        rSu.style.cssText = 'display:flex;gap:4px';
+        rSu.append(
+          bouton('Relancer', st('#2f6fd6', '#fff', 'flex:1;padding:5px;font-size:11px'), () => envoyerSumUp(montantActif, true)),
+          bouton('Annuler', 'flex:1;padding:5px;border:1px solid #fca5a5;border-radius:7px;background:#fff;color:#b91c1c;font-size:11px;font-weight:600;cursor:pointer', () => annulerSumUpSolo(false)),
         );
+        body.append(rSu);
       } else if (sumupEtat.statut === 'succes') {
         const boxSu = document.createElement('div');
-        boxSu.style.cssText = 'padding:6px;border-radius:7px;background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;font-size:12px;font-weight:700;text-align:center';
-        boxSu.textContent = `Payé · ${eur(montantActif)}`;
-        panneau.append(boxSu);
+        boxSu.style.cssText = 'padding:5px;border-radius:7px;background:#e8f6ee;color:#1a6d3c;border:1px solid #9dd9b6;font-size:11.5px;font-weight:700;text-align:center';
+        boxSu.textContent = `SumUp payé · ${eur(montantActif)}`;
+        body.append(boxSu);
       } else if (sumupEtat.statut === 'echec') {
         const boxSu = document.createElement('div');
-        boxSu.style.cssText = 'padding:6px;border-radius:7px;background:#fef2f2;color:#991b1b;border:1px solid #fca5a5;font-size:11px;font-weight:600;text-align:center;white-space:pre-line';
+        boxSu.style.cssText = 'padding:5px;border-radius:7px;background:#fdeaea;color:#9c1c1c;border:1px solid #f5b5b5;font-size:11px;font-weight:600;text-align:center;white-space:pre-line';
         boxSu.textContent = `Échec ${eur(montantActif)}\n${sumupEtat.detail}`;
-        panneau.append(boxSu);
+        body.append(boxSu);
         if (montantActif > 0) {
-          panneau.append(bouton(`Relancer ${eur(montantActif)}`, st('#0f766e', '#fff', 'padding:7px'), () => envoyerSumUp(montantActif, true)));
+          body.append(bouton(`Relancer ${eur(montantActif)}`, st('#2e9678', '#fff', 'padding:6px'), () => envoyerSumUp(montantActif, true)));
         }
       } else if (cb > 0) {
-        panneau.append(bouton(`Encaisser ${eur(cb)}`, st('#0f766e', '#fff', 'padding:7px'), () => envoyerSumUp(cb, false)));
+        body.append(bouton(`Encaisser ${eur(cb)}`, st('#2e9678', '#fff', 'padding:6px'), () => envoyerSumUp(cb, false)));
       }
-      panneau.append(bouton('Clavier SumUp…', 'padding:5px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-size:11px;font-weight:600;cursor:pointer', demanderMontantSumUpManuel));
+    } else if (cb > 0) {
+      const sumup = document.createElement('div');
+      sumup.textContent = `À encaisser : ${eur(cb)}`;
+      sumup.style.cssText = 'padding:5px;border-radius:7px;background:#e8f6ee;color:#1a6d3c;border:1px solid #9dd9b6;font-weight:700;text-align:center;font-size:12px';
+      body.append(sumup);
     }
 
+    // Actions utiles uniquement si bloqué / miroir (scrollable proprement, JAMAIS écrasé !)
     if (miroir) {
-      const tete = document.createElement('div');
-      tete.textContent = listeMiroir.length ? 'Boutons de la page :' : 'Aucun bouton visible';
-      tete.style.cssText = 'font-size:11px;color:#555';
-      panneau.append(tete);
-      listeMiroir.forEach((c, i) => panneau.append(bouton(
-        (c.perso ? '👤 ' : '') + c.t,
-        'padding:5px;border:1px solid #4287d0;border-radius:8px;background:#eef5fd;color:#1a4f8a;font-size:11px;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
-        () => { cliquer(cliquable(listeMiroir[i].el), true); setTimeout(() => rafraichirMiroir(true), 500); }
-      )));
-      panneau.append(bouton('Masquer', 'padding:2px;border:0;background:none;color:#4287d0;font-size:11px;cursor:pointer', () => { miroir = false; dessiner(); }));
+      const utiles = listeMiroir.filter((c) => c.group === 'forcage' || c.group === 'modal' || c.type === 'perso');
+      if (utiles.length) {
+        const mirBox = document.createElement('div');
+        mirBox.className = 'st-mir-scroll';
+        mirBox.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:140px;overflow-y:auto;padding-top:4px;border-top:1px solid #e2e8f0';
+        for (const c of utiles.slice(0, 6)) {
+          const idxReal = listeMiroir.indexOf(c);
+          const pref = c.type === 'check' ? (c.checked ? '[✓] ' : '[ ] ') : '';
+          mirBox.append(bouton(
+            pref + c.t,
+            'padding:5px 7px;border:1px solid #93c5fd;border-radius:6px;background:#eff6ff;color:#1e40af;font-size:11px;font-weight:600;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+            () => {
+              const target = listeMiroir[idxReal];
+              if (!target?.el) return;
+              if (target.type === 'check') {
+                const inp = target.el.matches('input, [role="checkbox"], [role="radio"]') ? target.el : target.el.querySelector('input, [role="checkbox"], [role="radio"]');
+                cliquer(inp || target.el, true);
+              } else {
+                cliquer(cliquable(target.el), true);
+              }
+              setTimeout(() => rafraichirMiroir(true), 350);
+            },
+          ));
+        }
+        body.append(mirBox);
+      }
     }
 
     if (resume.total) {
       const r = document.createElement('div');
-      r.style.cssText = 'font-size:11px;color:#333;border-top:1px solid #ddd;padding-top:4px;white-space:pre-line';
+      r.style.cssText = 'font-size:11px;color:#334155;border-top:1px solid #e2e8f0;padding-top:5px;white-space:pre-line';
       r.textContent = [
         [resume.motif, resume.ald && !/ALD/.test(resume.motif || '') && 'ALD'].filter(Boolean).join(' · '),
         resume.actes?.length && libelleActes(resume.actes),
         `Total ${resume.total} | Patient ${resume.patient}`,
-        resume.pret ? '✅ Règlement envoyé à Somelog' : resume.validee ? '✅ FSE sécurisée → Somelog' : 'En cours…',
+        resume.pret ? 'Transmis à Somelog' : resume.validee ? 'FSE sécurisée → Somelog' : 'En cours…',
       ].filter(Boolean).join('\n');
-      panneau.append(r);
+      body.append(r);
 
       if (resume.validee) {
-        panneau.append(bouton('↻ Renvoyer à Somelog', 'padding:4px;border:1px solid #ccc;border-radius:6px;background:#fafafa;color:#333;font-size:11px;cursor:pointer', () => {
+        body.append(bouton('Renvoyer à Somelog', 'padding:4px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#334155;font-size:11px;cursor:pointer', () => {
           noter({ pret: Date.now() });
-          afficher('Renvoyée à Somelog ✔');
+          afficher('Renvoyée à Somelog');
         }));
       }
     }
@@ -2315,8 +2612,8 @@
     if (message) {
       const m = document.createElement('div');
       m.textContent = message;
-      m.style.cssText = 'font-size:11px;color:#333';
-      panneau.append(m);
+      m.style.cssText = 'font-size:11px;color:#475569';
+      body.append(m);
     }
 
     publierEtatLive(true);
