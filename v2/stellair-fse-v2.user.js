@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.15
-// @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
+// @version      2.16
+// @description  FSE Stellair rapide (MutationObserver + réveil auto), configuration guidée SumUp Solo (compte + vérif statut + liste déroulante multi-lecteurs + export/import JSON Mac↔Android), suivi paiement CB temps réel, relance 1-clic, Acte IK instantané, bulle ⚡.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -177,7 +177,7 @@
   function chercher(texte, racine = document.documentElement) {
     const ok = texte instanceof RegExp ? (t) => texte.test(t) : (t) => t === texte;
     return [...racine.querySelectorAll('*')].filter((el) =>
-      !el.closest('#copilote-stellair') && ok(norm(el.textContent)) && visible(el)
+      !el.closest('#copilote-stellair, #copilote-sumup-modal') && ok(norm(el.textContent)) && visible(el)
       && ![...el.children].some((c) => ok(norm(c.textContent))));
   }
   const present = (texte, racine) => chercher(texte, racine).length > 0;
@@ -197,7 +197,7 @@
 
   function modaleOuverte() {
     const mods = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal, [class*="modal-content"], [class*="dialog"]')]
-      .filter((e) => !e.closest('#copilote-stellair') && visible(e) && e.getBoundingClientRect().width > 180);
+      .filter((e) => !e.closest('#copilote-stellair, #copilote-sumup-modal') && visible(e) && e.getBoundingClientRect().width > 180);
     return mods.pop() || null;
   }
 
@@ -218,7 +218,7 @@
     const vus = new Set();
 
     for (const el of racine.querySelectorAll('*')) {
-      if (el.closest('#copilote-stellair') || !visible(el)) continue;
+      if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el)) continue;
       if (nbDates(el) !== 1 || [...el.children].some((c) => nbDates(c) === 1)) continue;
       const tEl = norm(el.textContent);
       if (/^Le \d\d\/\d\d\/\d{4}/i.test(tEl)) continue;
@@ -274,7 +274,7 @@
     if (!ancre) return [];
 
     const boutons = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => {
-      if (b.closest('#copilote-stellair') || !visible(b) || b.disabled) return false;
+      if (b.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(b) || b.disabled) return false;
       if (!(ancre.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
       const r = b.getBoundingClientRect();
       const t = norm(b.textContent);
@@ -347,7 +347,7 @@
     const zone = modaleOuverte() || document.body;
     const boutons = [];
     for (const el of zone.querySelectorAll('button, [role="button"], a[href], input[type="button"], input[type="submit"]')) {
-      if (el.closest('#copilote-stellair') || !visible(el) || el.disabled) continue;
+      if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el) || el.disabled) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) boutons.push({ el, top: r.top });
     }
@@ -476,13 +476,13 @@
     const trouves = new Set();
     const textesCoches = [];
     for (const inp of document.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked, [role="radio"][aria-checked="true"]')) {
-      if (inp.closest('#copilote-stellair') || !visible(inp)) continue;
+      if (inp.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(inp)) continue;
       const lbl = inp.closest('label') || inp.parentElement;
       const t = norm(lbl?.textContent || '');
       if (t && t.length < 120) textesCoches.push(t);
     }
     for (const sel of document.querySelectorAll('select')) {
-      if (sel.closest('#copilote-stellair') || !visible(sel)) continue;
+      if (sel.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(sel)) continue;
       const t = norm(sel.selectedOptions?.[0]?.textContent || '');
       if (t) textesCoches.push(t);
     }
@@ -521,7 +521,7 @@
 
     const candidats = [];
     for (const el of document.body.querySelectorAll('*')) {
-      if (el.closest('#copilote-stellair') || !visible(el)) continue;
+      if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el)) continue;
       const t = norm(el.textContent);
       if (t.length > 80) continue;
       const m = t.match(RE_AGE_DDN);
@@ -558,7 +558,7 @@
   function lireMotifs() {
     const trouves = new Set();
     for (const e of document.querySelectorAll('body *')) {
-      if (e.children.length > 0 || e.closest('#copilote-stellair') || !visible(e) || e.closest('label')) continue;
+      if (e.children.length > 0 || e.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(e) || e.closest('label')) continue;
       const t = norm(e.textContent);
       if (!t || t.length > 26) continue;
       const ctx = e.parentElement?.parentElement?.textContent || '';
@@ -588,7 +588,7 @@
   }
 
   const chargementEnCours = () => !![...document.querySelectorAll('[role="progressbar"], .spinner, .loading, [class*="spinner"], [class*="loader"]')]
-    .find((e) => !e.closest('#copilote-stellair') && visible(e));
+    .find((e) => !e.closest('#copilote-stellair, #copilote-sumup-modal') && visible(e));
 
   /* ---------- État résumé & publication temps réel vers Somelog ---------- */
   let cb = 0;
@@ -733,121 +733,346 @@
     return `https://api.sumup.com/${versionApi}/merchants/${encodeURIComponent(marchand)}${chemin}`;
   }
 
-  async function appairerNouveauSoloParCode(codeBrut = '') {
-    if (!getSumUpVal('cleApi') || !getSumUpVal('codeMarchand')) {
-      return connecterSumUp(false);
-    }
-    const saisi = codeBrut || norm(window.prompt(
-      'Code d’association affiché sur le SumUp Solo\n(Sur le Solo : Connexions → API → Connecter, valable 5 min) :'
-    ) || '');
-    const code = saisi.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-    if (!code) throw new Error('code d’association annulé');
-    const nom = norm(window.prompt('Nom de ce Solo (ex. Cabinet, Visite, Solo 2) :', 'Solo Cabinet') || '') || 'Solo';
-    const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: nom });
-    setSumUpVal('lecteur', cree.id);
-    setSumUpVal('lecteur_nom', cree.name || nom);
-    majSumupEtat({ statut: 'pret', detail: `Solo « ${cree.name || nom} » associé` });
-    afficher(`✔ Solo « ${cree.name || nom} » associé !`);
+  function lireLecteursCache() {
+    try {
+      const arr = GM_getValue('sumup_lecteurs_cache', []);
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  }
+  function sauverLecteursCache(arr) {
+    try { GM_setValue('sumup_lecteurs_cache', arr); } catch { /* rien */ }
   }
 
-  async function choisirOuAppairerLecteur() {
+  async function chargerLecteursSumUp() {
     const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
-    const paired = (rep?.items || []).filter((r) => r.status === 'paired');
+    const items = (rep?.items || []).map((r) => ({
+      id: r.id,
+      name: r.name || 'Solo',
+      status: r.status || 'unknown',
+    }));
+    sauverLecteursCache(items);
     const actuel = getSumUpVal('lecteur');
-
-    const listeTxt = paired.length
-      ? 'Lecteurs déjà associés sur ton compte SumUp :\n'
-        + paired.map((r, i) => `${i + 1}. ${r.name || 'Solo'} (${r.id})${r.id === actuel ? '  ← actuel' : ''}`).join('\n')
-        + '\n\n• Tape le CODE D’ASSOCIATION affiché sur le nouveau Solo (Connexions → API → Connecter)\n• OU tape un numéro (1, 2…) pour reprendre un lecteur existant :'
-      : 'Tape le CODE D’ASSOCIATION affiché sur le SumUp Solo (Connexions → API → Connecter) :';
-
-    const choix = norm(window.prompt(listeTxt, '') || '');
-    if (!choix) throw new Error('sélection lecteur annulée');
-
-    const idx = /^\d+$/.test(choix) ? parseInt(choix, 10) - 1 : -1;
-    if (idx >= 0 && idx < paired.length) {
-      const r = paired[idx];
-      setSumUpVal('lecteur', r.id);
-      setSumUpVal('lecteur_nom', r.name || 'Solo');
-      afficher(`✔ SumUp Solo « ${r.name || 'Solo'} » sélectionné`);
-      return;
+    const paired = items.filter((r) => r.status === 'paired');
+    if (actuel) {
+      const match = items.find((r) => r.id === actuel);
+      if (match) setSumUpVal('lecteur_nom', match.name);
+    } else if (paired.length === 1) {
+      setSumUpVal('lecteur', paired[0].id);
+      setSumUpVal('lecteur_nom', paired[0].name);
     }
-
-    await appairerNouveauSoloParCode(choix);
+    return items;
   }
 
-  async function connecterSumUp(reconfigurer = false) {
-    if (sumupEnvoiEnCours) return;
-    sumupEnvoiEnCours = true;
-    dessiner();
-    try {
-      // Accepte aussi un collage JSON complet issu de l'onglet « Valeurs » de fse-garde-beta / fse-rapide
-      const premier = reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) — ou colle directement le bloc JSON des Valeurs :', reconfigurer);
-      if (premier.startsWith('{')) {
-        const obj = JSON.parse(premier);
-        for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee']) {
-          if (obj[k]) setSumUpVal(k, String(obj[k]).trim());
-        }
-        if (obj.lecteur && !reconfigurer) setSumUpVal('lecteur', String(obj.lecteur).trim());
+  function exporterConfigSumUp() {
+    const data = {
+      type: 'copilote-sumup-config-v1',
+      cleApi: getSumUpVal('cleApi'),
+      codeMarchand: getSumUpVal('codeMarchand'),
+      cleAffiliee: getSumUpVal('cleAffiliee'),
+      appId: getSumUpVal('appId'),
+      lecteur: getSumUpVal('lecteur'),
+      lecteur_nom: getSumUpVal('lecteur_nom'),
+      lecteurs: lireLecteursCache(),
+      exportDate: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'sumup-config-prive.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  }
+
+  function ouvrirModalConfigSumUp() {
+    document.getElementById('copilote-sumup-modal')?.remove();
+
+    const fond = document.createElement('div');
+    fond.id = 'copilote-sumup-modal';
+    fond.style.cssText = 'position:fixed;inset:0;z-index:2147483640;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:12px;font:13px/1.35 system-ui,sans-serif;color:#1d2a3a';
+
+    const carte = document.createElement('div');
+    carte.style.cssText = 'width:min(96vw,440px);max-height:90vh;overflow-y:auto;background:#fff;border-radius:14px;border:2px solid #2e9678;box-shadow:0 16px 40px rgba(0,0,0,.3);padding:14px;display:flex;flex-direction:column;gap:12px';
+
+    const fermer = () => { fond.remove(); dessiner(); };
+    fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
+
+    // En-tête
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:15px;color:#1a6d3c';
+    hdr.append('💳 Configuration SumUp Solo', bouton('✕', 'border:0;background:#f1f5f9;color:#334;border-radius:8px;padding:4px 9px;cursor:pointer;font-size:14px;font-weight:700', fermer));
+
+    const statutBox = document.createElement('div');
+    statutBox.style.cssText = 'padding:7px 10px;border-radius:8px;font-size:12px;font-weight:600;display:none;white-space:pre-line';
+    const setStatut = (txt, type = 'info') => {
+      statutBox.style.display = 'block';
+      statutBox.textContent = txt;
+      if (type === 'ok') { statutBox.style.background = '#dcfce7'; statutBox.style.color = '#14532d'; statutBox.style.border = '1px solid #86efac'; }
+      else if (type === 'err') { statutBox.style.background = '#fdeaea'; statutBox.style.color = '#9c1c1c'; statutBox.style.border = '1px solid #f5b5b5'; }
+      else { statutBox.style.background = '#eef6ff'; statutBox.style.color = '#1d4e89'; statutBox.style.border = '1px solid #bfdbfe'; }
+    };
+
+    // --- ÉTAPE 1 : COMPTE SUMUP DU CABINET ---
+    const sec1 = document.createElement('div');
+    sec1.style.cssText = 'padding:10px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px';
+    const t1 = document.createElement('div');
+    t1.style.cssText = 'font-weight:700;color:#0f172a;font-size:13px';
+    t1.textContent = '1. Compte de paiement SumUp (une seule fois)';
+
+    const mkChamp = (label, prefixe, placeholder, valeurInit, aide, masque = false) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:3px';
+      const top = document.createElement('div');
+      top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:#334155';
+      const lbl = document.createElement('span');
+      lbl.innerHTML = `${label} <span style="font-weight:400;color:#64748b">(${prefixe})</span>`;
+      top.append(lbl);
+
+      const inp = document.createElement('input');
+      inp.type = masque ? 'password' : 'text';
+      inp.value = valeurInit || '';
+      inp.placeholder = placeholder;
+      inp.autocomplete = 'off';
+      inp.style.cssText = 'width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;font:12px/1.2 monospace;background:#fff;color:#0f172a';
+
+      if (masque) {
+        const bVoir = bouton('👁', 'border:0;background:transparent;cursor:pointer;font-size:12px;padding:0 4px', () => {
+          inp.type = inp.type === 'password' ? 'text' : 'password';
+        });
+        bVoir.title = 'Afficher / masquer';
+        top.append(bVoir);
       }
-      reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) :', false);
-      reglageSumUp('codeMarchand', 'Code marchand SumUp (M…) :', reconfigurer && !premier.startsWith('{'));
-      reglageSumUp('appId', 'App ID SumUp affilié (ex. stellair-fse-rapide) :', reconfigurer && !premier.startsWith('{'));
-      reglageSumUp('cleAffiliee', 'Clé affiliée SumUp :', reconfigurer && !premier.startsWith('{'));
+      wrap.append(top, inp);
+      if (aide) {
+        const det = document.createElement('details');
+        det.style.cssText = 'font-size:11px;color:#475569';
+        const sum = document.createElement('summary');
+        sum.textContent = 'Où trouver cette valeur ?';
+        sum.style.cssText = 'cursor:pointer;color:#2563eb;user-select:none';
+        const p = document.createElement('div');
+        p.style.cssText = 'margin-top:3px;padding:5px 7px;background:#fff;border-radius:6px;border:1px solid #e2e8f0';
+        p.textContent = aide;
+        det.append(sum, p);
+        wrap.append(det);
+      }
+      return { wrap, inp };
+    };
 
-      await choisirOuAppairerLecteur();
-      majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
-    } catch (e) {
-      afficher('⚠ SumUp : ' + e.message);
-    }
-    sumupEnvoiEnCours = false;
-    dessiner();
-  }
+    const fApi = mkChamp(
+      'Clé API secrète', 'commence par sup_sk_', 'sup_sk_...', getSumUpVal('cleApi'),
+      'Portail développeur SumUp (developer.sumup.com) → API Keys → Create API key. Commence toujours par « sup_sk_ ».',
+      true
+    );
+    const fMarchand = mkChamp(
+      'Code marchand', 'commence par M', 'MABCDEF12', getSumUpVal('codeMarchand'),
+      'Tableau de bord SumUp (me.sumup.com) → Profil / Compte → Code marchand (environ 9 caractères commençant par M).'
+    );
+    const fAff = mkChamp(
+      'Clé affiliée', 'commence par sup_afk_', 'sup_afk_...', getSumUpVal('cleAffiliee'),
+      'Portail développeur SumUp → Affiliate Keys → clé générée pour l’appairage Solo. Commence toujours par « sup_afk_ ».',
+      true
+    );
+    const fApp = mkChamp(
+      'Nom d’application (App ID)', 'texte libre, PAS sup_', 'ex. stellair-fse-rapide', getSumUpVal('appId'),
+      'Le nom d’application (Application ID) affiché juste à côté de ta clé affiliée sup_afk_ dans Affiliate Keys (ex. stellair-fse-rapide ou ovh.fiouf...).'
+    );
 
-  async function changerLecteurSumUp() {
-    if (sumupEnvoiEnCours) return;
-    if (!getSumUpVal('cleApi') || !getSumUpVal('codeMarchand')) return connecterSumUp(false);
-    sumupEnvoiEnCours = true;
-    dessiner();
-    try {
-      await choisirOuAppairerLecteur();
-      majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
-    } catch (e) {
-      afficher('⚠ SumUp : ' + e.message);
-    }
-    sumupEnvoiEnCours = false;
-    dessiner();
-  }
+    const bVerif = bouton('✔ Enregistrer & vérifier le compte', 'padding:8px;border:0;border-radius:8px;background:#2e9678;color:#fff;font-weight:700;cursor:pointer', async () => {
+      const cleApi = norm(fApi.inp.value);
+      const codeMarchand = norm(fMarchand.inp.value).toUpperCase();
+      const cleAffiliee = norm(fAff.inp.value);
+      const appId = norm(fApp.inp.value);
 
-  async function resetSumUp() {
-    if (sumupEnvoiEnCours) return;
-    const nomActuelSolo = getSumUpVal('lecteur_nom') || getSumUpVal('lecteur') || 'aucun';
-    if (!window.confirm(`Réinitialiser l'association SumUp dans ce navigateur ?\n(Lecteur actuel : ${nomActuelSolo})`)) return;
-    const lecteurId = getSumUpVal('lecteur');
-    const desappairerCompte = lecteurId && getSumUpVal('cleApi') && getSumUpVal('codeMarchand')
-      && window.confirm(`Veux-tu aussi supprimer le lecteur « ${nomActuelSolo} » de ton compte SumUp ?\n(OK = supprimer du compte SumUp, Annuler = effacer uniquement les réglages locaux)`);
-    sumupEnvoiEnCours = true;
-    sumupPollToken++;
-    dessiner();
-    try {
-      if (desappairerCompte) {
+      if (!cleApi || !codeMarchand) return setStatut('⚠ Renseigne au minimum la Clé API (sup_sk_…) et le Code marchand (M…).', 'err');
+      if (cleApi.startsWith('sup_afk_')) return setStatut('⚠ Tu as mis la clé affiliée (sup_afk_) dans le champ Clé API : inverse les deux !', 'err');
+      if (cleAffiliee && cleAffiliee.startsWith('sup_sk_')) return setStatut('⚠ Tu as mis la clé API (sup_sk_) dans le champ Clé affiliée : inverse les deux !', 'err');
+      if (appId && appId.startsWith('sup_')) return setStatut('⚠ Le Nom d’application (App ID) est un texte libre (ex. stellair-fse-rapide), pas une clé sup_…', 'err');
+
+      setSumUpVal('cleApi', cleApi);
+      setSumUpVal('codeMarchand', codeMarchand);
+      setSumUpVal('cleAffiliee', cleAffiliee);
+      setSumUpVal('appId', appId);
+
+      setStatut('⏳ Vérification du compte auprès de SumUp…', 'info');
+      try {
+        const items = await chargerLecteursSumUp();
+        remplirListeLecteurs(items);
+        const nbPaired = items.filter((r) => r.status === 'paired').length;
+        setStatut(`✅ Compte SumUp vérifié ! (${nbPaired} lecteur(s) associé(s) trouvé(s))`, 'ok');
+      } catch (e) {
+        setStatut(`❌ Vérification échouée : ${e.message}`, 'err');
+      }
+    });
+
+    sec1.append(t1, fApi.wrap, fMarchand.wrap, fAff.wrap, fApp.wrap, bVerif);
+
+    // --- ÉTAPE 2 : LECTEURS SUMUP SOLO (LISTE DÉROULANTE + AJOUT PAR CODE) ---
+    const sec2 = document.createElement('div');
+    sec2.style.cssText = 'padding:10px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px';
+    const t2 = document.createElement('div');
+    t2.style.cssText = 'font-weight:700;color:#0f172a;font-size:13px';
+    t2.textContent = '2. Lecteur SumUp Solo actif';
+
+    const selLecteur = document.createElement('select');
+    selLecteur.style.cssText = 'width:100%;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:12px;color:#0f172a';
+    selLecteur.onchange = () => {
+      const opt = selLecteur.selectedOptions[0];
+      if (!opt || !opt.value) return;
+      setSumUpVal('lecteur', opt.value);
+      setSumUpVal('lecteur_nom', opt.dataset.nom || opt.textContent);
+      majSumupEtat({ statut: 'pret', detail: `Solo « ${getSumUpVal('lecteur_nom')} » actif` });
+      setStatut(`✅ Lecteur actif : ${getSumUpVal('lecteur_nom')}`, 'ok');
+    };
+
+    const remplirListeLecteurs = (items) => {
+      selLecteur.replaceChildren();
+      const actuel = getSumUpVal('lecteur');
+      if (!items.length) {
+        const o = document.createElement('option');
+        o.value = '';
+        o.textContent = '— Aucun lecteur associé (associe un Solo ci-dessous) —';
+        selLecteur.append(o);
+        return;
+      }
+      for (const r of items) {
+        const o = document.createElement('option');
+        o.value = r.id;
+        o.dataset.nom = r.name || 'Solo';
+        o.textContent = `${r.name || 'Solo'} (${r.status === 'paired' ? 'associé' : r.status}) — ${r.id.slice(-6)}`;
+        if (r.id === actuel) o.selected = true;
+        selLecteur.append(o);
+      }
+      if (!actuel && items[0]) {
+        setSumUpVal('lecteur', items[0].id);
+        setSumUpVal('lecteur_nom', items[0].name || 'Solo');
+      }
+    };
+    remplirListeLecteurs(lireLecteursCache());
+
+    const rowL = document.createElement('div');
+    rowL.style.cssText = 'display:flex;gap:6px';
+    const bRefresh = bouton('↻ Actualiser', 'flex:1;padding:6px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#1e293b;font-size:12px;font-weight:600;cursor:pointer', async () => {
+      setStatut('⏳ Chargement des lecteurs…', 'info');
+      try {
+        const items = await chargerLecteursSumUp();
+        remplirListeLecteurs(items);
+        setStatut(`✅ ${items.length} lecteur(s) chargé(s)`, 'ok');
+      } catch (e) { setStatut(`❌ ${e.message}`, 'err'); }
+    });
+    const bDelLect = bouton('🗑 Supprimer ce lecteur', 'flex:1;padding:6px;border:1px solid #f5b5b5;border-radius:7px;background:#fdeaea;color:#9c1c1c;font-size:12px;font-weight:600;cursor:pointer', async () => {
+      const id = selLecteur.value;
+      if (!id) return;
+      const nom = selLecteur.selectedOptions[0]?.dataset.nom || id;
+      if (!window.confirm(`Supprimer le lecteur « ${nom} » de ton compte SumUp ?`)) return;
+      try {
+        await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(id)}`), null, 'DELETE');
+        if (getSumUpVal('lecteur') === id) { setSumUpVal('lecteur', ''); setSumUpVal('lecteur_nom', ''); }
+        const items = await chargerLecteursSumUp();
+        remplirListeLecteurs(items);
+        setStatut(`✔ Lecteur « ${nom} » supprimé`, 'ok');
+      } catch (e) { setStatut(`❌ ${e.message}`, 'err'); }
+    });
+    rowL.append(bRefresh, bDelLect);
+
+    // Sous-bloc : Associer un nouveau Solo avec son code
+    const addBox = document.createElement('div');
+    addBox.style.cssText = 'margin-top:4px;padding-top:8px;border-top:1px dashed #cbd5e1;display:flex;flex-direction:column;gap:6px';
+    const addT = document.createElement('div');
+    addT.style.cssText = 'font-size:12px;font-weight:700;color:#1d4e89';
+    addT.textContent = '➕ Associer un nouveau Solo (Connexions → API → Connecter)';
+    const addRow = document.createElement('div');
+    addRow.style.cssText = 'display:flex;gap:6px';
+    const inpCode = document.createElement('input');
+    inpCode.placeholder = 'Code Solo (ex. A1B2C3D4)';
+    inpCode.style.cssText = 'flex:1.2;padding:6px 8px;border:1px solid #cbd5e1;border-radius:7px;font:12px monospace;text-transform:uppercase';
+    const inpNom = document.createElement('input');
+    inpNom.placeholder = 'Nom (ex. Cabinet)';
+    inpNom.value = `Solo ${lireLecteursCache().length + 1}`;
+    inpNom.style.cssText = 'flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px';
+    const bAssoc = bouton('Associer', 'padding:6px 10px;border:0;border-radius:7px;background:#2f6fd6;color:#fff;font-size:12px;font-weight:700;cursor:pointer', async () => {
+      const code = norm(inpCode.value).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const nom = norm(inpNom.value) || 'Solo';
+      if (!code) return setStatut('⚠ Saisis d’abord le code affiché sur le Solo.', 'err');
+      setStatut(`⏳ Association du Solo « ${nom} »…`, 'info');
+      try {
+        const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: nom });
+        setSumUpVal('lecteur', cree.id);
+        setSumUpVal('lecteur_nom', cree.name || nom);
+        inpCode.value = '';
+        const items = await chargerLecteursSumUp();
+        remplirListeLecteurs(items);
+        majSumupEtat({ statut: 'pret', detail: `Solo « ${cree.name || nom} » associé` });
+        setStatut(`✅ Nouveau Solo « ${cree.name || nom} » associé et sélectionné !`, 'ok');
+      } catch (e) { setStatut(`❌ Association échouée : ${e.message}`, 'err'); }
+    });
+    addRow.append(inpCode, inpNom, bAssoc);
+    addBox.append(addT, addRow);
+    sec2.append(t2, selLecteur, rowL, addBox);
+
+    // --- ÉTAPE 3 : EXPORT / IMPORT FICHIER JSON (MAC ↔ ANDROID) ---
+    const sec3 = document.createElement('div');
+    sec3.style.cssText = 'padding:10px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:7px';
+    const t3 = document.createElement('div');
+    t3.style.cssText = 'font-weight:700;color:#0f172a;font-size:13px';
+    t3.textContent = '3. Transférer sur Android / autre navigateur (fichier privé)';
+    const rowIO = document.createElement('div');
+    rowIO.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+    const bExp = bouton('⬇ Exporter (.json)', 'flex:1;padding:7px;border:1px solid #93c5fd;border-radius:7px;background:#eff6ff;color:#1d4e89;font-size:12px;font-weight:700;cursor:pointer', () => {
+      exporterConfigSumUp();
+      setStatut('⬇ Fichier sumup-config-prive.json téléchargé (garde-le en privé et supprime-le après import sur Android).', 'info');
+    });
+    const bImp = bouton('⬆ Importer (.json)', 'flex:1;padding:7px;border:1px solid #86efac;border-radius:7px;background:#e8f6ee;color:#14532d;font-size:12px;font-weight:700;cursor:pointer', () => {
+      const fi = document.createElement('input');
+      fi.type = 'file';
+      fi.accept = '.json,application/json';
+      fi.onchange = async () => {
+        const f = fi.files?.[0];
+        if (!f) return;
         try {
-          await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteurId)}`), null, 'DELETE');
-        } catch { /* peut déjà être supprimé */ }
-      }
+          const obj = JSON.parse(await f.text());
+          for (const k of ['cleApi', 'codeMarchand', 'cleAffiliee', 'appId', 'lecteur', 'lecteur_nom']) {
+            if (obj[k] !== undefined) setSumUpVal(k, String(obj[k]).trim());
+          }
+          if (Array.isArray(obj.lecteurs)) sauverLecteursCache(obj.lecteurs);
+          fApi.inp.value = getSumUpVal('cleApi');
+          fMarchand.inp.value = getSumUpVal('codeMarchand');
+          fAff.inp.value = getSumUpVal('cleAffiliee');
+          fApp.inp.value = getSumUpVal('appId');
+          const items = await chargerLecteursSumUp();
+          remplirListeLecteurs(items);
+          setStatut(`✅ Config importée et compte vérifié (${items.length} lecteur(s)) !`, 'ok');
+        } catch (e) { setStatut(`❌ Import impossible : ${e.message}`, 'err'); }
+      };
+      fi.click();
+    });
+    const bReset = bouton('🗑 Tout effacer (local)', 'padding:7px 9px;border:1px solid #f5b5b5;border-radius:7px;background:#fdeaea;color:#9c1c1c;font-size:11px;font-weight:600;cursor:pointer', () => {
+      if (!window.confirm('Effacer toute la configuration SumUp de ce navigateur ?')) return;
       for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee', 'lecteur', 'lecteur_nom']) {
         GM_setValue(k, '');
         GM_setValue(`sumup_${k}`, '');
       }
+      sauverLecteursCache([]);
+      fApi.inp.value = ''; fMarchand.inp.value = ''; fAff.inp.value = ''; fApp.inp.value = '';
+      remplirListeLecteurs([]);
       sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
-      try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
-      afficher('✔ SumUp réinitialisé');
-    } catch (e) {
-      afficher('⚠ Reset SumUp : ' + e.message);
+      setStatut('✔ Configuration locale effacée.', 'info');
+    });
+    rowIO.append(bExp, bImp, bReset);
+    sec3.append(t3, rowIO);
+
+    carte.append(hdr, statutBox, sec1, sec2, sec3);
+    fond.append(carte);
+    document.body.appendChild(fond);
+
+    // Si le compte est déjà renseigné, rafraîchit silencieusement la liste des lecteurs à l'ouverture
+    if (getSumUpVal('cleApi') && getSumUpVal('codeMarchand')) {
+      chargerLecteursSumUp().then((items) => {
+        remplirListeLecteurs(items);
+        setStatut(`✅ Compte connecté (${items.filter((r) => r.status === 'paired').length} Solo associé(s))`, 'ok');
+      }).catch((e) => setStatut(`⚠ Vérification compte : ${e.message}`, 'err'));
     }
-    sumupEnvoiEnCours = false;
-    dessiner();
   }
+
+  function connecterSumUp() { ouvrirModalConfigSumUp(); }
 
   async function annulerSumUpSolo(silencieux = false) {
     if (!sumupConnecte()) return;
@@ -1383,7 +1608,7 @@
   }
 
   document.addEventListener('click', (e) => {
-    if (!e.isTrusted || e.target.closest('#copilote-stellair')) return;
+    if (!e.isTrusted || e.target.closest('#copilote-stellair, #copilote-sumup-modal')) return;
     const txt = norm(e.target.closest('button, a, [role="button"]')?.textContent || e.target.textContent);
     if (/Enregistrer/i.test(txt) && present(/^Reste à payer patient/)) {
       for (const liste of document.querySelectorAll('select')) {
@@ -1787,25 +2012,10 @@
         champ('ALD max (ms):', 'attenteAldMs'),
         champ('Actes (ms):', 'stableActesMs'),
         bouton(
-          '➕ Associer un Solo (code)',
-          'padding:5px;border:1px solid #2f6fd6;border-radius:6px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:700;cursor:pointer',
-          async () => {
-            if (sumupEnvoiEnCours) return;
-            sumupEnvoiEnCours = true;
-            dessiner();
-            try { await appairerNouveauSoloParCode(''); }
-            catch (e) { afficher('⚠ SumUp : ' + e.message); }
-            sumupEnvoiEnCours = false;
-            dessiner();
-          }
+          sumupConnecte() ? `⚙ SumUp (${getSumUpVal('lecteur_nom') || 'configuré'})` : '⚙ Configurer SumUp Solo',
+          'padding:6px;border:1px solid #2f6fd6;border-radius:7px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:700;cursor:pointer',
+          ouvrirModalConfigSumUp
         ),
-        bouton(
-          sumupConnecte() ? `🔄 Changer de Solo (${getSumUpVal('lecteur_nom') || 'actif'})` : '🔗 Connecter SumUp Solo',
-          'padding:5px;border:1px solid #2e9678;border-radius:6px;background:#eef6f2;color:#1a6d3c;font-size:11px;font-weight:600;cursor:pointer',
-          () => (sumupConnecte() ? changerLecteurSumUp() : connecterSumUp(false))
-        ),
-        bouton('⚙ Modifier clés API SumUp', 'padding:4px;border:1px solid #ccc;border-radius:6px;background:#fff;color:#445;font-size:11px;cursor:pointer', () => connecterSumUp(true)),
-        bouton('🗑 Réinitialiser SumUp', 'padding:4px;border:1px solid #f3b1b1;border-radius:6px;background:#fdeaea;color:#9c1c1c;font-size:11px;font-weight:600;cursor:pointer', resetSumUp),
       );
       panneau.append(box);
     }
@@ -1870,8 +2080,27 @@
         sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:700;text-align:center;font-size:13px';
         panneau.append(sumup);
       }
-      panneau.append(bouton('🔗 Connecter SumUp Solo', 'padding:5px;border:1px solid #2f6fd6;border-radius:8px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:600;cursor:pointer', () => connecterSumUp(false)));
+      panneau.append(bouton('⚙ Configurer SumUp Solo', 'padding:6px;border:1px solid #2f6fd6;border-radius:8px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:700;cursor:pointer', ouvrirModalConfigSumUp));
     } else {
+      // Liste déroulante directe du Solo actif si 2+ lecteurs sont enregistrés
+      const lecteurs = lireLecteursCache().filter((r) => r.status === 'paired');
+      if (lecteurs.length >= 2) {
+        const selRapide = document.createElement('select');
+        selRapide.style.cssText = 'width:100%;padding:4px 6px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;font-size:11px;color:#1e293b';
+        const actuel = getSumUpVal('lecteur');
+        for (const r of lecteurs) {
+          const o = document.createElement('option');
+          o.value = r.id;
+          o.textContent = `📟 ${r.name || 'Solo'}`;
+          if (r.id === actuel) o.selected = true;
+          selRapide.append(o);
+        }
+        selRapide.onchange = () => {
+          const r = lecteurs.find((x) => x.id === selRapide.value);
+          if (r) { setSumUpVal('lecteur', r.id); setSumUpVal('lecteur_nom', r.name || 'Solo'); dessiner(); }
+        };
+        panneau.append(selRapide);
+      }
       if (sumupEtat.statut === 'attente') {
         const boxSu = document.createElement('div');
         boxSu.style.cssText = 'padding:6px;border-radius:8px;background:#fff6e5;color:#7a4c00;border:1px solid #f0c980;font-size:11px;font-weight:700;text-align:center';
