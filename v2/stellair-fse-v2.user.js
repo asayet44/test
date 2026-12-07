@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.14
+// @version      2.15
 // @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -733,18 +733,35 @@
     return `https://api.sumup.com/${versionApi}/merchants/${encodeURIComponent(marchand)}${chemin}`;
   }
 
+  async function appairerNouveauSoloParCode(codeBrut = '') {
+    if (!getSumUpVal('cleApi') || !getSumUpVal('codeMarchand')) {
+      return connecterSumUp(false);
+    }
+    const saisi = codeBrut || norm(window.prompt(
+      'Code d’association affiché sur le SumUp Solo\n(Sur le Solo : Connexions → API → Connecter, valable 5 min) :'
+    ) || '');
+    const code = saisi.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!code) throw new Error('code d’association annulé');
+    const nom = norm(window.prompt('Nom de ce Solo (ex. Cabinet, Visite, Solo 2) :', 'Solo Cabinet') || '') || 'Solo';
+    const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: nom });
+    setSumUpVal('lecteur', cree.id);
+    setSumUpVal('lecteur_nom', cree.name || nom);
+    majSumupEtat({ statut: 'pret', detail: `Solo « ${cree.name || nom} » associé` });
+    afficher(`✔ Solo « ${cree.name || nom} » associé !`);
+  }
+
   async function choisirOuAppairerLecteur() {
     const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
     const paired = (rep?.items || []).filter((r) => r.status === 'paired');
     const actuel = getSumUpVal('lecteur');
 
     const listeTxt = paired.length
-      ? 'Lecteurs déjà appairés sur ton compte SumUp :\n'
+      ? 'Lecteurs déjà associés sur ton compte SumUp :\n'
         + paired.map((r, i) => `${i + 1}. ${r.name || 'Solo'} (${r.id})${r.id === actuel ? '  ← actuel' : ''}`).join('\n')
-        + '\n\nTape le numéro (1, 2…) pour en choisir un, OU tape le CODE affiché sur le NOUVEAU Solo (Connexions → API → Connecter) :'
-      : 'Sur le Solo : Connexions → API → Connecter, puis saisis le code affiché :';
+        + '\n\n• Tape le CODE D’ASSOCIATION affiché sur le nouveau Solo (Connexions → API → Connecter)\n• OU tape un numéro (1, 2…) pour reprendre un lecteur existant :'
+      : 'Tape le CODE D’ASSOCIATION affiché sur le SumUp Solo (Connexions → API → Connecter) :';
 
-    const choix = norm(window.prompt(listeTxt, paired.length === 1 ? '1' : '') || '');
+    const choix = norm(window.prompt(listeTxt, '') || '');
     if (!choix) throw new Error('sélection lecteur annulée');
 
     const idx = /^\d+$/.test(choix) ? parseInt(choix, 10) - 1 : -1;
@@ -756,12 +773,7 @@
       return;
     }
 
-    // Sinon : code d'appairage d'un nouveau Solo
-    const nom = norm(window.prompt('Nom de ce lecteur Solo (ex. Cabinet, Visite, Solo 2) :', `Solo ${paired.length + 1}`) || '') || 'Solo';
-    const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: choix.toUpperCase(), name: nom });
-    setSumUpVal('lecteur', cree.id);
-    setSumUpVal('lecteur_nom', cree.name || nom);
-    afficher(`✔ Nouveau Solo « ${cree.name || nom} » appairé`);
+    await appairerNouveauSoloParCode(choix);
   }
 
   async function connecterSumUp(reconfigurer = false) {
@@ -1774,6 +1786,19 @@
         chkSumup,
         champ('ALD max (ms):', 'attenteAldMs'),
         champ('Actes (ms):', 'stableActesMs'),
+        bouton(
+          '➕ Associer un Solo (code)',
+          'padding:5px;border:1px solid #2f6fd6;border-radius:6px;background:#eef6ff;color:#1d4e89;font-size:11px;font-weight:700;cursor:pointer',
+          async () => {
+            if (sumupEnvoiEnCours) return;
+            sumupEnvoiEnCours = true;
+            dessiner();
+            try { await appairerNouveauSoloParCode(''); }
+            catch (e) { afficher('⚠ SumUp : ' + e.message); }
+            sumupEnvoiEnCours = false;
+            dessiner();
+          }
+        ),
         bouton(
           sumupConnecte() ? `🔄 Changer de Solo (${getSumUpVal('lecteur_nom') || 'actif'})` : '🔗 Connecter SumUp Solo',
           'padding:5px;border:1px solid #2e9678;border-radius:6px;background:#eef6f2;color:#1a6d3c;font-size:11px;font-weight:600;cursor:pointer',
