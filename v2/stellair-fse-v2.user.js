@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.13
+// @version      2.14
 // @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -802,6 +802,36 @@
       majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
     } catch (e) {
       afficher('⚠ SumUp : ' + e.message);
+    }
+    sumupEnvoiEnCours = false;
+    dessiner();
+  }
+
+  async function resetSumUp() {
+    if (sumupEnvoiEnCours) return;
+    const nomActuelSolo = getSumUpVal('lecteur_nom') || getSumUpVal('lecteur') || 'aucun';
+    if (!window.confirm(`Réinitialiser l'association SumUp dans ce navigateur ?\n(Lecteur actuel : ${nomActuelSolo})`)) return;
+    const lecteurId = getSumUpVal('lecteur');
+    const desappairerCompte = lecteurId && getSumUpVal('cleApi') && getSumUpVal('codeMarchand')
+      && window.confirm(`Veux-tu aussi supprimer le lecteur « ${nomActuelSolo} » de ton compte SumUp ?\n(OK = supprimer du compte SumUp, Annuler = effacer uniquement les réglages locaux)`);
+    sumupEnvoiEnCours = true;
+    sumupPollToken++;
+    dessiner();
+    try {
+      if (desappairerCompte) {
+        try {
+          await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteurId)}`), null, 'DELETE');
+        } catch { /* peut déjà être supprimé */ }
+      }
+      for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee', 'lecteur', 'lecteur_nom']) {
+        GM_setValue(k, '');
+        GM_setValue(`sumup_${k}`, '');
+      }
+      sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
+      try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
+      afficher('✔ SumUp réinitialisé');
+    } catch (e) {
+      afficher('⚠ Reset SumUp : ' + e.message);
     }
     sumupEnvoiEnCours = false;
     dessiner();
@@ -1750,6 +1780,7 @@
           () => (sumupConnecte() ? changerLecteurSumUp() : connecterSumUp(false))
         ),
         bouton('⚙ Modifier clés API SumUp', 'padding:4px;border:1px solid #ccc;border-radius:6px;background:#fff;color:#445;font-size:11px;cursor:pointer', () => connecterSumUp(true)),
+        bouton('🗑 Réinitialiser SumUp', 'padding:4px;border:1px solid #f3b1b1;border-radius:6px;background:#fdeaea;color:#9c1c1c;font-size:11px;font-weight:600;cursor:pointer', resetSumUp),
       );
       panneau.append(box);
     }
@@ -1788,9 +1819,26 @@
       );
     }
 
-    // Bloc SumUp Solo : état temps réel + relance même somme + montant manuel
+    // Bloc SumUp Solo : bascule API ON/OFF + état temps réel + relance même somme + montant manuel
     const montantActif = sumupEtat.montant > 0 ? sumupEtat.montant : cb;
-    if (!sumupConnecte()) {
+    const apiActive = lireCfg().sumupAuto !== false;
+    const toggleStyle = apiActive
+      ? 'padding:5px;border:1px solid #86efac;border-radius:8px;background:#e8f6ee;color:#14532d;font-size:11px;font-weight:700;cursor:pointer'
+      : 'padding:5px;border:1px solid #cbd5e1;border-radius:8px;background:#f1f5f9;color:#475569;font-size:11px;font-weight:600;cursor:pointer';
+    panneau.append(bouton(
+      apiActive ? '💳 API SumUp : ON' : '💳 API SumUp : OFF (manuel Solo)',
+      toggleStyle,
+      () => { const c = lireCfg(); ecrireCfg({ ...c, sumupAuto: !apiActive }); dessiner(); }
+    ));
+
+    if (!apiActive) {
+      if (cb > 0) {
+        const sumup = document.createElement('div');
+        sumup.textContent = `💳 À taper sur Solo : ${eur(cb)}`;
+        sumup.style.cssText = 'padding:6px;border-radius:8px;background:#e8f6ee;color:#1f6f43;font-weight:700;text-align:center;font-size:13px';
+        panneau.append(sumup);
+      }
+    } else if (!sumupConnecte()) {
       if (cb > 0) {
         const sumup = document.createElement('div');
         sumup.textContent = `💳 SumUp : ${eur(cb)}`;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.13
+// @version      2.14
 // @description  Checklist anti-oubli, dispatch dictée Mac + Android, bulle mobile, télécommande Stellair + SumUp Solo API (statut temps réel, relance même somme, montant manuel), IK visite, DC PDS (20h-8h), TP Exonération & AT. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1665,10 +1665,24 @@
         stBox.append(creerBtn('⏭ Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
       }
 
-      // Montant SumUp + retour temps réel Solo (en attente / réussi / échec) + relance 1-clic + montant manuel
+      // Bascule rapide API SumUp ON / OFF directement depuis Somelog + statut temps réel + relance + manuel
       const su = st.sumup || { statut: 'inactif', montant: 0, detail: '' };
       const montantSu = su.montant > 0 ? su.montant : (st.cb > 0 ? st.cb : 0);
-      if (st.sumupConnecte) {
+      const apiSumupOn = st.sumupAuto !== false;
+
+      if (st.sumupConnecte !== undefined) {
+        const bTog = creerBtn(
+          apiSumupOn ? '💳 API SumUp : ON' : '💳 API SumUp : OFF (manuel)',
+          apiSumupOn ? 'btn-sec' : 'btn-sec',
+          () => envoyerCmdStellair('sumup_toggle_auto')
+        );
+        bTog.style.cssText = apiSumupOn
+          ? 'background:#e8f6ee;color:#14532d;border:1px solid #86efac;font-size:11px;padding:4px 7px;text-align:center'
+          : 'background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-size:11px;padding:4px 7px;text-align:center';
+        stBox.append(bTog);
+      }
+
+      if (apiSumupOn && st.sumupConnecte) {
         if (su.statut === 'attente') {
           const bAtt = document.createElement('div');
           bAtt.className = 'btn-cim';
@@ -1937,7 +1951,7 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = '🧭 Copilote V2.13';
+    titre.textContent = '🧭 Copilote V2.14';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
