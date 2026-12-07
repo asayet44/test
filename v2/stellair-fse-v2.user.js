@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.11
+// @version      2.12
 // @description  FSE Stellair rapide (MutationObserver + réveil auto), SumUp Solo Cloud API auto au clic CB avec suivi temps réel (Réussi/Refusé), relance 1-clic même somme et montant manuel, Acte IK instantané, bulle ⚡, Exo/AT/ALD+C2S.
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -677,10 +677,13 @@
   let sumupEnvoiEnCours = false;
   let sumupPollToken = 0;
 
+  const getSumUpVal = (nom) => GM_getValue(nom, '') || GM_getValue(`sumup_${nom}`, '');
+  const setSumUpVal = (nom, val) => { GM_setValue(nom, val); };
+
   const sumupConnecte = () => Boolean(
-    GM_getValue('sumup_cleApi', '')
-    && GM_getValue('sumup_codeMarchand', '')
-    && GM_getValue('sumup_lecteur', '')
+    getSumUpVal('cleApi')
+    && getSumUpVal('codeMarchand')
+    && getSumUpVal('lecteur')
   );
 
   function majSumupEtat(champs) {
@@ -689,19 +692,19 @@
     dessiner();
   }
 
-  function reglageSumUp(cle, question, forcer = false) {
-    let v = forcer ? '' : GM_getValue(cle, '');
+  function reglageSumUp(nom, question, forcer = false) {
+    let v = forcer ? '' : getSumUpVal(nom);
     if (!v) {
-      const def = GM_getValue(cle, '');
+      const def = getSumUpVal(nom);
       v = norm(window.prompt(question, def) || '');
-      if (!v) throw new Error(`réglage « ${cle} » manquant`);
-      GM_setValue(cle, v);
+      if (!v) throw new Error(`réglage « ${nom} » manquant`);
+      setSumUpVal(nom, v);
     }
     return v;
   }
 
   function sumupReq(url, corps = null, methodForce = null) {
-    const cle = GM_getValue('sumup_cleApi', '');
+    const cle = getSumUpVal('cleApi');
     if (!cle) return Promise.reject(new Error('Clé API SumUp manquante'));
     const method = methodForce || (corps ? 'POST' : 'GET');
     return new Promise((ok, ko) => {
@@ -726,7 +729,7 @@
   }
 
   function sumupMerchantUrl(versionApi, chemin) {
-    const marchand = GM_getValue('sumup_codeMarchand', '');
+    const marchand = getSumUpVal('codeMarchand');
     return `https://api.sumup.com/${versionApi}/merchants/${encodeURIComponent(marchand)}${chemin}`;
   }
 
@@ -735,26 +738,34 @@
     sumupEnvoiEnCours = true;
     dessiner();
     try {
-      reglageSumUp('sumup_cleApi', 'Clé API SumUp (sup_sk_…) :', reconfigurer);
-      reglageSumUp('sumup_codeMarchand', 'Code marchand SumUp (M…) :', reconfigurer);
-      reglageSumUp('sumup_appId', 'App ID SumUp affilié (ex. stellair-fse-rapide) :', reconfigurer);
-      reglageSumUp('sumup_cleAffiliee', 'Clé affiliée SumUp :', reconfigurer);
+      // Accepte aussi un collage JSON complet issu de l'onglet « Valeurs » de fse-garde-beta / fse-rapide
+      const premier = reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) — ou colle directement le bloc JSON des Valeurs :', reconfigurer);
+      if (premier.startsWith('{')) {
+        const obj = JSON.parse(premier);
+        for (const k of ['cleApi', 'codeMarchand', 'appId', 'cleAffiliee', 'lecteur']) {
+          if (obj[k]) setSumUpVal(k, String(obj[k]).trim());
+        }
+      }
+      reglageSumUp('cleApi', 'Clé API SumUp (sup_sk_…) :', false);
+      reglageSumUp('codeMarchand', 'Code marchand SumUp (M…) :', reconfigurer && !premier.startsWith('{'));
+      reglageSumUp('appId', 'App ID SumUp affilié (ex. stellair-fse-rapide) :', reconfigurer && !premier.startsWith('{'));
+      reglageSumUp('cleAffiliee', 'Clé affiliée SumUp :', reconfigurer && !premier.startsWith('{'));
       const rep = await sumupReq(sumupMerchantUrl('v0.1', '/readers'));
       const items = rep?.items || [];
       const deja = items.find((r) => r.status === 'paired');
       if (deja) {
-        GM_setValue('sumup_lecteur', deja.id);
-        GM_setValue('sumup_lecteur_nom', deja.name || 'Solo');
+        setSumUpVal('lecteur', deja.id);
+        setSumUpVal('lecteur_nom', deja.name || 'Solo');
         afficher(`✔ SumUp Solo « ${deja.name || 'Solo'} » connecté`);
       } else {
         const code = norm(window.prompt('Sur le Solo : Connexions → API → Connecter, puis saisis le code affiché :') || '');
         if (!code) throw new Error('appairage annulé');
         const cree = await sumupReq(sumupMerchantUrl('v0.1', '/readers'), { pairing_code: code, name: 'Cabinet' });
-        GM_setValue('sumup_lecteur', cree.id);
-        GM_setValue('sumup_lecteur_nom', cree.name || 'Cabinet');
+        setSumUpVal('lecteur', cree.id);
+        setSumUpVal('lecteur_nom', cree.name || 'Cabinet');
         afficher('✔ SumUp Solo appairé et connecté');
       }
-      majSumupEtat({ statut: 'pret', detail: `Solo ${GM_getValue('sumup_lecteur_nom', 'connecté')} prêt` });
+      majSumupEtat({ statut: 'pret', detail: `Solo ${getSumUpVal('lecteur_nom') || 'connecté'} prêt` });
     } catch (e) {
       afficher('⚠ SumUp : ' + e.message);
     }
@@ -766,7 +777,7 @@
     if (!sumupConnecte()) return;
     sumupPollToken++;
     try {
-      const lecteur = GM_getValue('sumup_lecteur', '');
+      const lecteur = getSumUpVal('lecteur');
       await sumupReq(sumupMerchantUrl('v0.1', `/readers/${encodeURIComponent(lecteur)}/terminate`), {}, 'POST');
     } catch { /* terminal peut déjà être libre */ }
     if (!silencieux) {
@@ -794,7 +805,7 @@
   async function suivrePaiementSumUp(clientTxId, foreignId, montant) {
     const monToken = ++sumupPollToken;
     const debut = Date.now();
-    const lecteur = GM_getValue('sumup_lecteur', '');
+    const lecteur = getSumUpVal('lecteur');
 
     while (monToken === sumupPollToken && Date.now() - debut < 150000) {
       await pause(2200);
@@ -888,7 +899,7 @@
         await annulerSumUpSolo(true);
         await pause(400);
       }
-      const lecteur = GM_getValue('sumup_lecteur', '');
+      const lecteur = getSumUpVal('lecteur');
       const foreignId = `copilote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       majSumupEtat({ statut: 'attente', montant: val, clientTxId: '', foreignId, detail: 'Envoi au SumUp Solo…' });
 
@@ -896,8 +907,8 @@
         total_amount: { currency: 'EUR', minor_unit: 2, value: Math.round(val * 100) },
         description: 'Consultation',
       };
-      const appId = GM_getValue('sumup_appId', '');
-      const cleAff = GM_getValue('sumup_cleAffiliee', '');
+      const appId = getSumUpVal('appId');
+      const cleAff = getSumUpVal('cleAffiliee');
       if (appId && cleAff) {
         body.affiliate = { app_id: appId, key: cleAff, foreign_transaction_id: foreignId };
       }
