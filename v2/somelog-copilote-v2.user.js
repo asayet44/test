@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.17
+// @version      2.18
 // @description  Checklist anti-oubli, dispatch dictée Mac + Android, couleur verte #2e9678, cockpit strictement manuel (jamais d'ouverture auto), reset auto au changement de dossier + bouton Reset CV, zéro résidu SumUp sur C2S/0€. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1027,7 +1027,7 @@
      ========================================================================= */
   const estDiagDeces = (libelle) => {
     const s = simple(libelle);
-    return s.includes('deces') && (s.includes('certificat') || s === 'deces');
+    return s.length <= 32 && (s === 'deces (certificat)' || s === 'deces certificat' || s === 'certificat de deces');
   };
   const estHorairePdsNuit = () => {
     const h = new Date().getHours();
@@ -2728,7 +2728,7 @@
     tete.className = 'tete';
     const titre = document.createElement('span');
     titre.className = 'tete-titre';
-    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.17</span>';
+    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.18</span>';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -2762,7 +2762,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.17';
+    bulleMob.title = 'Copilote V2.18';
     bulleMob.textContent = 'FSE';
     badgeMob = document.createElement('span');
     badgeMob.className = 'badge-mob';
@@ -2813,8 +2813,10 @@
     if (['ATCD', 'EXAM', 'CAT'].includes(t) && !e.target.children.length) {
       etat.dernierOnglet = t;
     }
-    // Déclenche aussi DC PDS (100 €) + TP (Autres) si le médecin clique manuellement « Décès (certificat) » entre 20h et 8h
-    if (estDiagDeces(t) && estHorairePdsNuit() && !etat.dcPdsApplique) {
+    // Déclenche DC PDS (100 €) + TP (Autres) UNIQUEMENT sur clic exact du bouton diagnostic « Décès (certificat) » entre 20h et 8h
+    const cibleDiag = e.target.closest('[onclick], button, a');
+    const txtCible = cibleDiag ? propre(cibleDiag.textContent) : (e.target.children.length === 0 ? t : '');
+    if (txtCible && estDiagDeces(txtCible) && estHorairePdsNuit() && !etat.dcPdsApplique) {
       setTimeout(() => { enFileServeur(() => appliquerCotationDecesPds(true)); }, 700);
     }
     setTimeout(() => { verifierChangementFiche(); majUI(); }, 250);
