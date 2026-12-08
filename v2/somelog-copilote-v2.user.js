@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.16
-// @description  Checklist anti-oubli, dispatch dictée Mac + Android, couleur verte #2e9678, boutons SumUp/Clavier compacts en en-tête, bouton FSE intelligent, cockpit Stellair épuré (Précédent/Suivant, forçages, actes cotés, toasts, droits patient) et calculette SumUp Solo. Ne touche pas aux constantes.
+// @version      2.17
+// @description  Checklist anti-oubli, dispatch dictée Mac + Android, couleur verte #2e9678, cockpit strictement manuel (jamais d'ouverture auto), reset auto au changement de dossier + bouton Reset CV, zéro résidu SumUp sur C2S/0€. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -34,7 +34,6 @@
     hospitNon: true,
     stellairAuto: true,
     dispatchDicteeAuto: true,
-    popupBlocageAuto: true,
     exigerDiag: true,
     exigerExam: true,
     exigerCompta: true,
@@ -1255,17 +1254,21 @@
     const fse = lirePontStellair();
     if (!fse) return;
 
-    // Affiche toujours l'identité confirmée par Stellair dès qu'un patient est sélectionné
-    if ((fse.identite || fse.ddn) && (!etat.fseApercu || etat.fseApercu.ddn !== fse.ddn || etat.fseApercu.identite !== fse.identite || etat.fseApercu.pret !== fse.pret)) {
+    let deja = '';
+    try { deja = localStorage.getItem(CLE_CONSOMME) || ''; } catch { deja = ''; }
+    const ddnPas = lireDdnSomelog();
+    const dejaConsommeeAutrePatient = Boolean(
+      fse.pret && deja === `pret:${fse.pret}` && ddnPas && fse.ddn && fse.ddn !== ddnPas,
+    );
+
+    // Affiche l'identité confirmée par Stellair (sans jamais réafficher une FSE déjà consommée d'un patient précédent)
+    if (!dejaConsommeeAutrePatient && (fse.identite || fse.ddn) && (!etat.fseApercu || etat.fseApercu.ddn !== fse.ddn || etat.fseApercu.identite !== fse.identite || etat.fseApercu.pret !== fse.pret)) {
       etat.fseApercu = fse;
       majUI();
     }
 
     if (!lireCfg().stellairAuto || appliStellairEnCours) return;
     if (!Number.isFinite(fse.total) || !fse.actes.length) return;
-
-    let deja = '';
-    try { deja = localStorage.getItem(CLE_CONSOMME) || ''; } catch { deja = ''; }
 
     // Cas 1 : paiement validé dans Stellair (pret) -> Hospit NON + Cotation + Règlement complet
     if (fse.pret && Date.now() - fse.pret <= PREP_RECENTE_MS) {
@@ -1319,8 +1322,8 @@
     if (etat.signatureFiche && sig && sig !== etat.signatureFiche) {
       etat = nouvelEtat();
       etat.signatureFiche = sig;
-      if (ddn) { derniereDdnEnvoyee = ''; publierDdnVersStellair(ddn); }
-      majUI();
+      if (ddn) { derniereDdnEnvoyee = ''; publierDdnVersStellair(ddn, true); }
+      majUI(true);
     } else if (!etat.signatureFiche && sig) {
       etat.signatureFiche = sig;
     }
@@ -1456,7 +1459,7 @@
     #copilote-pas .voyant.err { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
     #copilote-pas .st-box { padding: 8px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0;
       display: flex; flex-direction: column; gap: 6px; }
-    #copilote-pas .st-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: #0f172a; }
+    #copilote-pas .st-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: #0f172a; }
     #copilote-pas .st-head-l { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #copilote-pas .st-act { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 5px;
       padding: 2px 5px; font-size: 10px; font-weight: 600; cursor: pointer; }
@@ -2198,32 +2201,7 @@
     }
   }
 
-  function verifierAutoPopupStellair(st) {
-    if (!st || !st.frais) return;
-    if (!st.enCours && !st.bloque && st.etape === 'fin') {
-      derniereClePopupAuto = '';
-      return;
-    }
-    if (!lireCfg().popupBlocageAuto) return;
-
-    if (st.bloque && st.raisonBlocage) {
-      const cle = `bloque:${st.etape}:${st.raisonBlocage}`;
-      if (cle !== derniereClePopupAuto) {
-        derniereClePopupAuto = cle;
-        ouvrirPopupStellair(false);
-      }
-      return;
-    }
-
-    if (st.enCours && !st.enPause && st.surActes && !st.favoriAuto && !(st.totalActes > 0) && st.favorisActes?.length > 0) {
-      const cle = `actes:${st.ddn || st.identite || 'patient'}:${st.favorisActes.length}`;
-      if (cle !== derniereClePopupAuto) {
-        derniereClePopupAuto = cle;
-        ouvrirPopupStellair(false);
-      }
-    }
-  }
-
+  // Cockpit strictement manuel : jamais d'ouverture automatique pendant un flux normal
   function majBadgeMobile(chk) {
     if (!badgeMob) return;
     const st = lireEtatStellair();
@@ -2272,7 +2250,6 @@
     majBadgeMobile(chk);
 
     const st = lireEtatStellair();
-    verifierAutoPopupStellair(st);
     if (popupStellairBody) majPopupStellair();
 
     if (replie) return;
@@ -2359,11 +2336,17 @@
         stBtns.append(bClav);
       }
     }
+    const bReset = document.createElement('button');
+    bReset.type = 'button';
+    bReset.className = 'st-act';
+    bReset.textContent = 'Reset';
+    bReset.title = 'Réinitialiser le patient Stellair et relire la Carte Vitale';
+    bReset.onclick = () => envoyerCmdStellair('reset_cv', { lancer: false });
     const bMir = document.createElement('button');
     bMir.type = 'button';
     bMir.className = 'st-act' + (st?.miroirActif || st?.bloque ? ' actif' : '');
     bMir.textContent = 'Cockpit';
-    bMir.title = 'Piloter Stellair (Précédent/Suivant, favoris, forçages)';
+    bMir.title = 'Ouvrir manuellement le cockpit Stellair';
     bMir.onclick = () => ouvrirPopupStellair(true);
     const bPing = document.createElement('button');
     bPing.type = 'button';
@@ -2371,7 +2354,7 @@
     bPing.textContent = '↻';
     bPing.title = 'Réveiller / actualiser Stellair';
     bPing.onclick = () => envoyerCmdStellair('ping');
-    stBtns.append(bMir, bPing);
+    stBtns.append(bReset, bMir, bPing);
     stHead.append(stHeadL, stBtns);
     stBox.append(stHead);
 
@@ -2492,8 +2475,9 @@
         stBox.append(creerBtn('Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
       }
 
-      // Statut SumUp Solo temps réel (uniquement quand un encaissement / reste patient est présent)
-      if (apiSumupOn && st.sumupConnecte) {
+      // Statut SumUp Solo temps réel (jamais affiché sur un patient à 0 € / C2S sauf paiement déjà en attente)
+      const patientGratuit = st.resume?.patient === '0,00 €' && !(st.cb > 0);
+      if (apiSumupOn && st.sumupConnecte && (!patientGratuit || su.statut === 'attente')) {
         if (su.statut === 'attente') {
           const bAtt = document.createElement('div');
           bAtt.className = 'st-sumup-wait';
@@ -2506,19 +2490,17 @@
             creerBtn('Annuler', 'btn-red', () => envoyerCmdStellair('sumup_annuler')),
           );
           stBox.append(rSu);
-        } else if (su.statut === 'succes') {
+        } else if (su.statut === 'succes' && montantSu > 0) {
           const bOk = document.createElement('div');
           bOk.className = 'st-sumup';
           bOk.textContent = `SumUp ${eur(montantSu)} · Paiement confirmé`;
           stBox.append(bOk);
-        } else if (su.statut === 'echec') {
+        } else if (su.statut === 'echec' && montantSu > 0) {
           const bKo = document.createElement('div');
           bKo.className = 'alerte';
           bKo.textContent = `SumUp ${eur(montantSu)} : ${su.detail || 'Échec / annulé'}`;
           stBox.append(bKo);
-          if (montantSu > 0) {
-            stBox.append(creerBtn(`Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
-          }
+          stBox.append(creerBtn(`Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
         } else if (st.cb > 0) {
           stBox.append(creerBtn(`Encaisser ${eur(st.cb)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
         }
@@ -2717,7 +2699,6 @@
       };
       box.append(
         opt('Auto-remplissage Stellair', 'stellairAuto'),
-        opt('Popup cockpit si blocage / actes', 'popupBlocageAuto'),
         opt('Hospitalisation NON auto', 'hospitNon'),
         opt('Dispatch auto dictée → CAT', 'dispatchDicteeAuto'),
         opt('Vérifier Diag avant validation', 'exigerDiag'),
@@ -2747,7 +2728,7 @@
     tete.className = 'tete';
     const titre = document.createElement('span');
     titre.className = 'tete-titre';
-    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.16</span>';
+    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.17</span>';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -2781,7 +2762,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.16';
+    bulleMob.title = 'Copilote V2.17';
     bulleMob.textContent = 'FSE';
     badgeMob = document.createElement('span');
     badgeMob.className = 'badge-mob';

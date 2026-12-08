@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.18
-// @description  FSE Stellair rapide (couleur #2e9678, bouton FSE intelligent qui reprend sur la page bloquée, panneau compact avec SumUp/Clavier en en-tête, miroir filtré Précédent/Suivant/Forçage/Actes, toasts d'alerte et calculette SumUp Solo).
+// @version      2.19
+// @description  FSE Stellair rapide (couleur #2e9678, reset auto au changement de patient, FSE relance toujours une lecture CV après une FSE terminée ou sur nouveau dossier, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -886,6 +886,12 @@
     && getSumUpVal('lecteur')
   );
 
+  function resetSumupEtat() {
+    sumupPollToken++;
+    sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
+    try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
+  }
+
   function majSumupEtat(champs) {
     sumupEtat = { ...sumupEtat, ...champs, t: Date.now() };
     try { sessionStorage.setItem(CLE_SUMUP_ETAT, JSON.stringify(sumupEtat)); } catch { /* rien */ }
@@ -1336,7 +1342,9 @@
 
       if (resTx) {
         if (/SUCCESS|PAID|APPROVED/.test(resTx.status)) {
-          majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé ✔' });
+          fixerCb(0);
+          ddnTerminee = ddnActuelle || resume.ddn || ddnTerminee;
+          majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé' });
           afficher(`SumUp ${eur(montant)} : paiement réussi`);
           return;
         }
@@ -1369,7 +1377,9 @@
             const rh = await sumupReq(sumupMerchantUrl('v2.1', '/transactions/history?limit=5'));
             const finTx = extraireStatutTx(rh, clientTxId, foreignId);
             if (finTx && /SUCCESS|PAID|APPROVED/.test(finTx.status)) {
-              majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé ✔' });
+              fixerCb(0);
+              ddnTerminee = ddnActuelle || resume.ddn || ddnTerminee;
+              majSumupEtat({ statut: 'succes', montant, detail: 'Paiement CB confirmé' });
               afficher(`SumUp ${eur(montant)} : paiement réussi`);
               return;
             }
@@ -1589,25 +1599,109 @@
   }
 
   let surRecap = false;
+  let ddnTerminee = '';
+
+  function trouverBoutonLireCV() {
+    const directs = chercher(/^Lire la carte Vitale$/i);
+    if (directs.length) return cliquable(directs[0]);
+    const larges = chercher(/Lire la carte Vitale/i);
+    if (larges.length) return cliquable(larges[0]);
+    const parAttr = [...document.querySelectorAll('button, a, [role="button"]')].find(
+      (el) => !el.closest('#copilote-stellair, #copilote-sumup-modal') && visible(el)
+        && /carte\s*vitale/i.test(`${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''} ${norm(el.textContent)}`),
+    );
+    return parAttr || null;
+  }
+
+  function trouverBoutonRetourAccueil() {
+    const cibles = [
+      ...chercher(/^(Changer de patient|Nouveau patient|Fermer le dossier|Accueil)$/i),
+      ...[...document.querySelectorAll('a[href="/"], a[href="#/"], button[title*="Accueil" i], a[title*="Accueil" i]')].filter(
+        (el) => !el.closest('#copilote-stellair, #copilote-sumup-modal') && visible(el),
+      ),
+    ];
+    return cibles.length ? cliquable(cibles[0]) : null;
+  }
+
+  function resetPatientStellair(garderSumupAttente = false) {
+    ddnActuelle = '';
+    nomActuel = '';
+    motifActuel = '';
+    bloqueeRaison = '';
+    miroir = false;
+    fixerCb(0);
+    if (!garderSumupAttente || sumupEtat.statut !== 'attente') {
+      resetSumupEtat();
+    }
+    noter({}, true);
+  }
+
+  function reinitialiserEtLireCV(lancerFlux = false) {
+    ddnTerminee = '';
+    flux = null;
+    sauver();
+    resetPatientStellair(false);
+    const bCv = trouverBoutonLireCV();
+    if (lancerFlux) {
+      demarrer(false, false, true);
+      return;
+    }
+    if (bCv) {
+      cliquer(bCv, true);
+      afficher('Lecture Carte Vitale…');
+    } else {
+      const bAcc = trouverBoutonRetourAccueil();
+      if (bAcc) cliquer(bAcc, true);
+      afficher('Prêt pour le patient suivant');
+    }
+  }
+
   function surveillerRecap() {
     const pasDdn = lireDdnSomelogActive();
-    if (pasDdn !== pasDdnActive) { pasDdnActive = pasDdn; dessiner(); }
-
-    const motif = lireMotifs();
-    const pec = lirePriseEnChargeSelectionnee();
-    const combine = [...new Set(`${motifActuel}+${motif}+${pec}`.split('+').filter(Boolean))].join('+');
-    if (combine && combine !== motifActuel) {
-      motifActuel = combine;
-      if (resume.t || flux) noter({ motif: combine });
-    }
-    const id = lireIdentitePatient();
-    if (id.ddn && (id.ddn !== ddnActuelle || (id.nom && id.nom !== nomActuel))) {
-      ddnActuelle = id.ddn;
-      if (id.nom) nomActuel = id.nom;
-      if (resume.t || flux || resume.ddn) {
-        noter({ ddn: ddnActuelle, identite: nomActuel });
+    if (pasDdn !== pasDdnActive) {
+      pasDdnActive = pasDdn;
+      // Nouveau dossier Somelog ouvert après une FSE déjà validée -> reset propre (zéro fausse discordance DDN ni vieux montant SumUp)
+      const fsePrecedenteFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && (!flux || flux.manuel)));
+      if (!flux && fsePrecedenteFinie && pasDdn && pasDdn !== ddnTerminee && pasDdn !== ddnActuelle) {
+        if (!ddnTerminee && (ddnActuelle || resume.ddn)) ddnTerminee = ddnActuelle || resume.ddn;
+        resetPatientStellair(true);
+        afficher('Nouveau patient détecté — prêt');
+      } else {
+        dessiner();
       }
     }
+
+    const id = lireIdentitePatient();
+    // Si Stellair affiche encore l'ancien patient dont la FSE est terminée alors qu'un nouveau dossier Somelog est ouvert, ne pas réinjecter l'ancienne DDN
+    const ancienPatientFini = Boolean(!flux && ddnTerminee && id.ddn && id.ddn === ddnTerminee && pasDdnActive && pasDdnActive !== ddnTerminee);
+    if (!ancienPatientFini) {
+      // Nouveau patient chargé dans Stellair (même après lecture CV manuelle) -> remet immédiatement à zéro le montant CB / SumUp précédent !
+      if (id.ddn && ddnActuelle && id.ddn !== ddnActuelle) {
+        ddnTerminee = '';
+        ddnActuelle = id.ddn;
+        nomActuel = id.nom || '';
+        motifActuel = lireMotifs();
+        fixerCb(0);
+        if (sumupEtat.statut !== 'attente') resetSumupEtat();
+        noter({ ddn: ddnActuelle, identite: nomActuel, motif: motifActuel }, true);
+      } else if (id.ddn && (id.ddn !== ddnActuelle || (id.nom && id.nom !== nomActuel))) {
+        if (id.ddn !== ddnTerminee) ddnTerminee = '';
+        ddnActuelle = id.ddn;
+        if (id.nom) nomActuel = id.nom;
+        if (resume.t || flux || resume.ddn) {
+          noter({ ddn: ddnActuelle, identite: nomActuel });
+        }
+      }
+
+      const motif = lireMotifs();
+      const pec = lirePriseEnChargeSelectionnee();
+      const combine = [...new Set(`${motifActuel}+${motif}+${pec}`.split('+').filter(Boolean))].join('+');
+      if (combine && combine !== motifActuel) {
+        motifActuel = combine;
+        if (resume.t || flux) noter({ motif: combine });
+      }
+    }
+
     const m = montantPatient(document.body.innerText);
     if (m !== null && !surRecap) {
       const idNow = lireIdentitePatient();
@@ -1621,6 +1715,11 @@
         t: Date.now(),
       }, !flux);
       fixerCb(m);
+      // C2S / ALD / EXO / AT (0 € à payer) -> purge immédiatement tout résidu SumUp d'un patient précédent
+      if (m <= 0.009) {
+        resetSumupEtat();
+        dessiner();
+      }
     }
     surRecap = m !== null;
   }
@@ -1688,8 +1787,20 @@
   const ETAPES = [
     {
       nom: 'carte',
-      detecte: () => present('Lire la carte Vitale') && !resume.validee && !modaleOuverte(),
-      action: async () => cliquer(cliquable(chercher('Lire la carte Vitale')[0])),
+      detecte: () => Boolean(trouverBoutonLireCV()) && !resume.validee && !modaleOuverte(),
+      action: async () => {
+        const bCv = trouverBoutonLireCV();
+        if (!bCv) stop('Bouton « Lire la carte Vitale » introuvable');
+        const ddnAvant = lireIdentitePatient().ddn || '';
+        cliquer(bCv);
+        afficher('Lecture Carte Vitale…');
+        // Attend l'ouverture de la liste bénéficiaires ou le chargement du nouveau patient avant toute étape suivante
+        await attendre(() => {
+          if (lignesBeneficiaires().length >= 1 || modaleOuverte()) return true;
+          const id = lireIdentitePatient();
+          return Boolean(id.ddn && id.ddn !== ddnAvant);
+        }, 12000);
+      },
     },
     {
       nom: 'bénéficiaire',
@@ -1699,7 +1810,7 @@
         const ddnCible = lireDdnSomelogActive();
         const res = await selectionnerBeneficiaireParDdn(ddnCible, false);
         if (!res.ok) stop(res.raison);
-        afficher(`Patient ${res.nom || res.ddn} choisi ✔`);
+        afficher(`Patient ${res.nom || res.ddn} choisi`);
         await attendre(() => lignesBeneficiaires().length === 0 || estDansEtapeFSE(), 6000);
       },
     },
@@ -1708,6 +1819,10 @@
       detecte: () => present('Feuille de soins électronique') && present('Créer'),
       action: async () => {
         const id = lireIdentitePatient();
+        const ddnPas = lireDdnSomelogActive();
+        if (id.ddn && ddnPas && id.ddn !== ddnPas) {
+          stop(`Patient Stellair (${id.ddn}) ≠ Somelog (${ddnPas}) : insère la nouvelle carte puis FSE`);
+        }
         if (id.ddn) {
           ddnActuelle = id.ddn;
           if (id.nom) nomActuel = id.nom;
@@ -1870,8 +1985,11 @@
         const ok = plusBas(chercher('OK'));
         if (!ok) stop('Bouton OK introuvable');
         cliquer(cliquable(ok));
+        fixerCb(0);
+        resetSumupEtat();
+        ddnTerminee = ddnActuelle || resume.ddn || '';
         noter({ paiement: 'Tiers payant', reglement: 'Rien à payer (TP intégral)', pret: Date.now() });
-        terminer('FSE validée ✔, transmise à Somelog');
+        terminer('FSE validée, transmise à Somelog');
       },
     },
     {
@@ -1881,13 +1999,18 @@
         const mode = MODES[flux.choix];
         if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
         cliquer(cliquable(plusBas(chercher('Enregistrer'))));
+        ddnTerminee = ddnActuelle || resume.ddn || '';
         noter({ reglement: `Règlement ${mode.nom} enregistré`, paiement: mode.nom, pret: Date.now() });
         if (mode.sumup) {
-          terminer(`FSE ✔ — SumUp : ${eur(cb)}`);
+          terminer(`FSE — SumUp : ${eur(cb)}`);
           if (lireCfg().sumupAuto !== false && sumupConnecte() && cb > 0 && sumupEtat.statut !== 'attente') {
             envoyerSumUp(cb, false);
           }
-        } else { terminer(`FSE ✔ — ${mode.nom} enregistré`); fixerCb(0); }
+        } else {
+          fixerCb(0);
+          resetSumupEtat();
+          terminer(`FSE — ${mode.nom} enregistré`);
+        }
       },
     },
   ];
@@ -2005,37 +2128,59 @@
   }
 
   // Bouton FSE unique et intelligent :
-  // - Sur l'accueil ("Lire la carte Vitale") -> démarre du début
-  // - Sur une page déjà en cours ou bloquée -> reprend pile depuis cette page !
-  function demarrer(ici = false, manuel = false) {
-    if (!manuel && flux && flux.pause) {
+  // - Si une FSE précédente est terminée OU si un nouveau patient Somelog est ouvert -> reset complet + lecture Carte Vitale !
+  // - Si la FSE du MÊME patient est en pause / bloquée sur une étape en cours -> reprend pile depuis cette page !
+  function demarrer(ici = false, manuel = false, forcerNouvelle = false) {
+    pasDdnActive = lireDdnSomelogActive();
+    const idDom = lireIdentitePatient();
+    const ddnSurPage = idDom.ddn || ddnActuelle || resume.ddn || '';
+    const autrePatientSomelog = Boolean(pasDdnActive && (
+      (ddnSurPage && ddnSurPage !== pasDdnActive)
+      || (ddnTerminee && ddnTerminee !== pasDdnActive)
+    ));
+    const fseDejaFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && ddnSurPage === ddnTerminee));
+
+    if (!manuel && !forcerNouvelle && !autrePatientSomelog && !fseDejaFinie && flux && flux.pause) {
       return reprendre();
     }
+
+    const doitNouvelleFse = !manuel && (forcerNouvelle || fseDejaFinie || autrePatientSomelog);
+
+    if (doitNouvelleFse) {
+      ddnTerminee = '';
+      resetPatientStellair(false);
+      flux = { debut: Date.now(), faits: [], manuel: false };
+      activite = Date.now();
+      sauver();
+      // Si "Lire la carte Vitale" n'est pas directement visible sur l'écran courant, tente le retour accueil / dossier
+      if (!trouverBoutonLireCV() && !lignesBeneficiaires().length) {
+        const bAcc = trouverBoutonRetourAccueil();
+        if (bAcc) cliquer(bAcc, true);
+      }
+      afficher('Nouvelle FSE : lecture Carte Vitale…');
+      return;
+    }
+
     const idxCourant = ETAPES.findIndex((e) => e.detecte());
-    const surPageInterne = !manuel && (ici || idxCourant > 0 || (!present('Lire la carte Vitale') && !modaleOuverte()));
+    const surEtapeInterne = !manuel && idxCourant >= 1;
+    const surPageInterne = !manuel && (ici || surEtapeInterne);
 
     flux = {
       debut: Date.now(),
-      faits: manuel ? [...TOUTES_SAUF_FIN] : (idxCourant > 0 ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
+      faits: manuel ? [...TOUTES_SAUF_FIN] : (surEtapeInterne ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
       manuel,
     };
     const mNow = lireMotifs();
     if (mNow || !surPageInterne) motifActuel = mNow;
-    const id = lireIdentitePatient();
-    if (id.ddn || !surPageInterne) ddnActuelle = id.ddn;
-    if (id.nom || !surPageInterne) nomActuel = id.nom;
-    pasDdnActive = lireDdnSomelogActive();
+    if (idDom.ddn || !surPageInterne) ddnActuelle = idDom.ddn;
+    if (idDom.nom || !surPageInterne) nomActuel = idDom.nom;
     miroir = false;
     bloqueeRaison = '';
     activite = Date.now();
 
     if (!surPageInterne) {
-      noter(ddnActuelle ? { ddn: ddnActuelle, identite: nomActuel } : {}, true);
-      fixerCb(0);
-      if (sumupEtat.statut !== 'attente') {
-        sumupEtat = { statut: 'inactif', montant: 0, detail: '', clientTxId: '', foreignId: '', t: 0 };
-        try { sessionStorage.removeItem(CLE_SUMUP_ETAT); } catch { /* rien */ }
-      }
+      ddnTerminee = '';
+      resetPatientStellair(false);
     } else if (ddnActuelle) {
       noter({ ddn: ddnActuelle, identite: nomActuel });
     }
@@ -2061,9 +2206,10 @@
 
     switch (cmd.action) {
       case 'ping': break; // réveille simplement l'onglet et republie l'état live
-      case 'demarrer': demarrer(false, false); break;
-      case 'demarrer_ici': demarrer(true, false); break;
-      case 'demarrer_manuel': demarrer(true, true); break;
+      case 'demarrer': demarrer(false, false, false); break;
+      case 'demarrer_ici': demarrer(true, false, false); break;
+      case 'demarrer_manuel': demarrer(true, true, false); break;
+      case 'reset_cv': reinitialiserEtLireCV(Boolean(cmd.payload?.lancer)); break;
       case 'pause': mettreEnPause(); break;
       case 'reprendre': reprendre(); break;
       case 'stop': terminer('Arrêté depuis Somelog'); break;
@@ -2300,7 +2446,7 @@
     } else {
       Object.assign(panneau.style, {
         position: 'fixed', right: '10px', bottom: '108px', top: 'auto', zIndex: 99999,
-        width: '214px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '0',
+        width: '228px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '0',
         padding: '0', background: '#fff', border: '2px solid #2e9678', borderRadius: '11px',
         boxShadow: '0 6px 20px rgba(0,0,0,.18)', font: '12.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
         maxHeight: '72vh', overflow: 'hidden', alignItems: 'stretch', justifyContent: 'flex-start',
@@ -2372,6 +2518,7 @@
     }
 
     cmds.append(
+      bouton('Reset', 'border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.16);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 5px', () => reinitialiserEtLireCV(false)),
       bouton('⚙', 'border:0;background:rgba(255,255,255,.18);color:#fff;border-radius:5px;cursor:pointer;font-size:11px;padding:2px 5px', () => {
         reglagesOuverts = !reglagesOuverts;
         dessiner();
