@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.19
+// @version      2.20
 // @description  FSE Stellair rapide (couleur #2e9678, reset auto au changement de patient, FSE relance toujours une lecture CV après une FSE terminée ou sur nouveau dossier, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -2002,10 +2002,7 @@
         ddnTerminee = ddnActuelle || resume.ddn || '';
         noter({ reglement: `Règlement ${mode.nom} enregistré`, paiement: mode.nom, pret: Date.now() });
         if (mode.sumup) {
-          terminer(`FSE — SumUp : ${eur(cb)}`);
-          if (lireCfg().sumupAuto !== false && sumupConnecte() && cb > 0 && sumupEtat.statut !== 'attente') {
-            envoyerSumUp(cb, false);
-          }
+          terminer(`CB validée — prêt à encaisser ${eur(cb)}`);
         } else {
           fixerCb(0);
           resetSumupEtat();
@@ -2027,15 +2024,14 @@
     try {
       if (choix === 'plus tard') {
         cliquer(cliquable(plusBas(chercher('OK')) || stop('Bouton OK introuvable')));
+        fixerCb(0);
+        resetSumupEtat();
+        ddnTerminee = ddnActuelle || resume.ddn || '';
         noter({ reglement: 'Règlement à saisir plus tard', paiement: 'DÛ', pret: Date.now() });
-        return terminer('FSE validée ✔, règlement plus tard');
+        return terminer('FSE validée, règlement plus tard');
       }
       cliquer(cliquable(plusBas(chercher(/^Ajouter un règlement/)) || stop('« Ajouter un règlement » introuvable')));
       afficher(`${MODES[choix].nom} : enregistrement…`);
-      // Déclenche le SumUp Solo immédiatement au clic CB (le terminal s'allume sans attendre la fin de l'enregistrement Stellair)
-      if (MODES[choix]?.sumup && lireCfg().sumupAuto !== false && sumupConnecte() && cb > 0) {
-        envoyerSumUp(cb, false);
-      }
     } catch (e) {
       terminer('⚠ ' + e.message);
     }
@@ -2697,8 +2693,8 @@
         if (montantActif > 0) {
           body.append(bouton(`Relancer ${eur(montantActif)}`, st('#2e9678', '#fff', 'padding:6px'), () => envoyerSumUp(montantActif, true)));
         }
-      } else if (cb > 0) {
-        body.append(bouton(`Encaisser ${eur(cb)}`, st('#2e9678', '#fff', 'padding:6px'), () => envoyerSumUp(cb, false)));
+      } else if (cb > 0 && !((flux && flux.attente) || (!flux && finVisible()))) {
+        body.append(bouton(`Lancer le paiement (${eur(cb)})`, st('#2e9678', '#fff', 'padding:7px'), () => envoyerSumUp(cb, false)));
       }
     } else if (cb > 0) {
       const sumup = document.createElement('div');

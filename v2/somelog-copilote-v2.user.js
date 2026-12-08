@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.18
+// @version      2.19
 // @description  Checklist anti-oubli, dispatch dictée Mac + Android, couleur verte #2e9678, cockpit strictement manuel (jamais d'ouverture auto), reset auto au changement de dossier + bouton Reset CV, zéro résidu SumUp sur C2S/0€. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -2501,8 +2501,8 @@
           bKo.textContent = `SumUp ${eur(montantSu)} : ${su.detail || 'Échec / annulé'}`;
           stBox.append(bKo);
           stBox.append(creerBtn(`Relancer ${eur(montantSu)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_relancer', { montant: montantSu })));
-        } else if (st.cb > 0) {
-          stBox.append(creerBtn(`Encaisser ${eur(st.cb)} sur Solo`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
+        } else if (st.cb > 0 && !st.attentePaiement) {
+          stBox.append(creerBtn(`Lancer le paiement (${eur(st.cb)})`, 'btn-ok', () => envoyerCmdStellair('sumup_envoyer', { montant: st.cb })));
         }
       } else if (st.cb > 0) {
         const sumup = document.createElement('div');
@@ -2728,7 +2728,7 @@
     tete.className = 'tete';
     const titre = document.createElement('span');
     titre.className = 'tete-titre';
-    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.18</span>';
+    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.19</span>';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -2762,7 +2762,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.18';
+    bulleMob.title = 'Copilote V2.19';
     bulleMob.textContent = 'FSE';
     badgeMob = document.createElement('span');
     badgeMob.className = 'badge-mob';
