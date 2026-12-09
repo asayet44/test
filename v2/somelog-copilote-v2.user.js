@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.22
+// @version      2.23
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -2275,50 +2275,96 @@
     window.confirm = confirmer;
   }
 
+  // Repère la barre du haut de la fiche : [HH:MM] [flèche courbe orange ↩] [téléphone 📞] [coche verte ✔] [1 >]
+  function trouverBarreHautRegul() {
+    const horloge = [...document.querySelectorAll('td, div, span')].find((el) => {
+      if (estCopilote(el) || !estVisibleEl(el)) return false;
+      const t = propre(el.textContent);
+      if (!/^\d{2}:\d{2}(?:\s+\d{2}:\d{2})?$/.test(t)) return false;
+      const r = el.getBoundingClientRect();
+      return r.top >= 55 && r.top <= 260 && r.width < 120;
+    });
+    const rangee = horloge?.closest('tr, table, div') || null;
+    const racineBarre = (rangee && rangee.getBoundingClientRect().height < 110) ? rangee : (rangee?.parentElement || document);
+    const rRef = horloge ? horloge.getBoundingClientRect() : null;
+
+    const vus = new Set();
+    const icones = [...racineBarre.querySelectorAll('img, svg, input[type=image], button, a, [onclick]')]
+      .filter((el) => !estCopilote(el) && estVisibleEl(el))
+      .map((el) => cliquable(el))
+      .filter((c) => {
+        if (!c || vus.has(c)) return false;
+        const r = c.getBoundingClientRect();
+        if (r.top < 55 || r.top > 260 || r.width < 18 || r.width > 95 || r.height < 18 || r.height > 85) return false;
+        if (rRef && (Math.abs(r.top - rRef.top) > 32 || r.left < rRef.right - 8)) return false;
+        if (/^\d+\s*[>›]?$|^\d{2}:\d{2}/.test(propre(c.textContent))) return false;
+        vus.add(c);
+        return true;
+      })
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+
+    const attrs = (el) => [
+      ...[...el.attributes].map((a) => `${a.name}=${a.value}`),
+      ...[...el.querySelectorAll('img, svg')].flatMap((x) => [...x.attributes].map((a) => `${a.name}=${a.value}`)),
+    ].join(' ');
+
+    const btnOrange = icones.find((c) => /retour|liste|attente|rendre|annul|remet|libere|back|undo|fleche/i.test(attrs(c))) || icones[0] || null;
+    const btnVert = icones.find((c) => c !== btnOrange && /valid|ok|check|confirm|vert|accept/i.test(attrs(c)))
+      || (icones.length >= 3 ? icones[2] : icones.find((c) => c !== btnOrange && c.getBoundingClientRect().left > (btnOrange?.getBoundingClientRect().right || 0) + 25))
+      || null;
+
+    return { btnOrange, btnVert, icones };
+  }
+
+  function trouverChampCommentaireAttente() {
+    // Champ Commentaire gris tout en haut (sous la flèche orange), distinct du Commentaire EXAM/CAT (placeholder="Commentaire...")
+    return [...document.querySelectorAll('textarea, input[type=text], input:not([type])')].find((i) => {
+      if (estCopilote(i) || !estVisibleEl(i)) return false;
+      if ((i.placeholder || '').startsWith('Commentaire')) return false;
+      const r = i.getBoundingClientRect();
+      return r.top >= 110 && r.top <= 360 && r.width >= 100;
+    }) || null;
+  }
+
   async function remettreEnAttenteRegul(tag, motif) {
     const infos = lireInfosRegulFiche();
-    if (infos.nom) sauverTagRegul(infos.nom, tag, motif);
+    const motifFinal = motif || tag || lireCfg().motifDefautAttente;
+    if (infos.nom) sauverTagRegul(infos.nom, tag, motifFinal);
     regulEtat.statut = `Remise en attente (${tag})…`;
     majUI(true);
 
-    const poignee = [...document.querySelectorAll('div, span, td, a, button, [onclick]')].find((el) => {
-      if (estCopilote(el) || !estVisibleEl(el)) return false;
-      const t = propre(el.textContent);
-      if (t !== '>' && t !== '›' && t !== '»') return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.width < 60 && r.height > 15;
-    });
-    if (poignee) { cliquable(poignee).click(); await pause(300); }
+    // 1. Si le champ Commentaire de remise en attente n'est pas encore ouvert, clique la flèche courbe orange (barre du haut)
+    let champ = trouverChampCommentaireAttente();
+    if (!champ) {
+      const { btnOrange } = trouverBarreHautRegul();
+      if (!btnOrange) {
+        regulEtat.statut = `Tag « ${tag} » mémorisé — clique la flèche orange en haut`;
+        return majUI(true);
+      }
+      btnOrange.click();
+      await attendreServeurLibre(true);
+      champ = await attendre(() => trouverChampCommentaireAttente(), 2500, 120);
+    }
 
-    const btnListe = await attendre(() => [...document.querySelectorAll('a, button, div, span, td, [onclick], input[type=button]')].find((el) => {
-      if (estCopilote(el) || !estVisibleEl(el)) return false;
-      const t = propre(el.value || el.textContent);
-      return /^(Liste|Remettre|En attente|Retour liste|Mettre en attente)$/i.test(t)
-        && ![...el.children].some((c) => /^(Liste|Remettre)/i.test(propre(c.textContent)));
-    }), 2000, 120);
-
-    if (!btnListe) {
-      regulEtat.statut = `Tag « ${tag} » mémorisé — clique « > » puis Liste`;
+    if (!champ) {
+      regulEtat.statut = `Tag « ${tag} » mémorisé — remplis le commentaire puis coche verte`;
       return majUI(true);
     }
-    cliquable(btnListe).click();
-    await attendreServeurLibre(true);
 
-    const champMotif = await attendre(() => [...document.querySelectorAll('input[type=text], input:not([type]), textarea')].find((i) => {
-      if (estCopilote(i) || !estVisibleEl(i) || i === commentaireVisible()) return false;
-      const ctx = simple((i.placeholder || '') + ' ' + (i.id || '') + ' ' + (i.name || '') + ' ' + (i.parentElement?.textContent || ''));
-      return /motif|attente|comment|raison|liste/i.test(ctx) || i.closest('[role=dialog], .modal, [style*="z-index"]');
-    }), 2000, 120);
+    // 2. Remplit le commentaire (ECBU / À rappeler / En attente)
+    setValue(champ, motifFinal);
+    await pause(180);
 
-    if (champMotif) {
-      setValue(champMotif, motif || tag || lireCfg().motifDefautAttente);
-      await pause(150);
-      const zone = champMotif.closest('div, table, form') || document;
-      const bOk = [...zone.querySelectorAll('button, input[type=button], input[type=submit], a, [onclick]')].find(
-        (b) => !estCopilote(b) && estVisibleEl(b) && /^(Ok|Valider|Confirmer|Enregistrer|Remettre)$/i.test(propre(b.value || b.textContent)),
-      );
-      if (bOk) cliquable(bOk).click();
+    // 3. Clique la coche verte ✔ dans la barre du haut pour valider la remise en attente
+    const btnVert = await attendre(() => trouverBarreHautRegul().btnVert, 2000, 120);
+    if (!btnVert) {
+      regulEtat.statut = `Motif « ${motifFinal} » saisi — clique la coche verte en haut`;
+      return majUI(true);
     }
+    btnVert.click();
+    await attendreServeurLibre(true);
+    regulEtat.statut = `Remis en attente (${tag})`;
+    majUI(true);
   }
 
   function lignesFileR() {
@@ -3798,7 +3844,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.22';
+    verSpan.textContent = 'v2.23';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3845,7 +3891,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.22';
+    bulleMob.title = 'Copilote V2.23';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
