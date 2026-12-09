@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.23
+// @version      2.24
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1630,8 +1630,9 @@
   const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w/i;
   const RE_ECBU_CLES = /\b(ECBU|UROCULTURE|CYTOLOGIE URINAIRE|BACT[EÉ]RIOLOGIE URINAIRE|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE DES URINES|LEUCOCYTURIE|H[EÉ]MATURIE|ANTIBIOGRAMME|UFC\/mL|ESCHERICHIA COLI|E\.\s*COLI|KLEBSIELLA|PROTEUS|ENTEROCOCCUS|ENTEROBACTER|PSEUDOMONAS|STAPHYLOCOCCUS SAPROPHYTICUS|STREPTOCOCCUS AGALACTIAE|CULTURE ST[EÉ]RILE|FLORE POLYMORPHE)\b/i;
   const RE_SIGNATURE_BILAN = /(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|IONOGRAMME|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i;
-  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|Nom naissance|Nom d'usage|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+NANTES|BLG\s|ARNOFR\b)/i;
-  const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
+  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+NANTES|BLG\s|ARNOFR\b|CJV\b|CR[EÉ]ATININE$|labo\.richard@)/i;
+  const RE_BOILERPLATE_LABO = /(?:alerte\s+ANSM|pic\s+IgM|pr[eé]l[eè]vement\s+de\s+contr[oô]le|clairance\s+vraie|recueil\s+des\s+urines\s+de\s+24\s*h|AUTOMATE\s+(?:ROCHE|SYSMEX|STAGO|BECKMAN|ABBOTT|SIEMENS)|Technique\s+(?:enzymatique|colorim[eé]trique|immun|par\s+potentiom)|Immunoturbidim[eé]trie|formule\s+de\s+Friedewald|femme\s+enceinte\s+doit\s+[eê]tre|SFD\s+et\s+du\s+CNGOF|Guidelines\s+ESC|niveau\s+de\s+risque\s+coronaire|tabagisme,\s+la\s+pression|Valeur\s+(?:r[eé]f[eé]rence|souhaitable|critique)|Aspect\s+du\s+s[eé]rum|Poids\s+en\s+kgs|En\s+cas\s+de\s+valeur\s+perturb[eé]e|En\s+cas\s+de\s+doute\s+ou\s+de\s+r[eé]sultat|En\s+pr[eé]sence\s+de\s+facteurs\s+de\s+risque)/i;
+  const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|EXPLORATION D'UNE ANOMALIE LIPIDIQUE|BILAN LIPIDIQUE|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
 
   const ESSENTIELS_ORDRE = [
     { key: 'hb', label: 'Hémoglobine', re: /^H[eé]moglobine\b/i },
@@ -1781,12 +1782,13 @@
 
   function trouverLienPdfBilan() {
     return [...document.querySelectorAll('a, [onclick]')].find(
-      (el) => !estCopilote(el) && estVisibleEl(el) && /\.pdf\b/i.test((el.textContent || '') + ' ' + (el.getAttribute('href') || '') + ' ' + (el.getAttribute('onclick') || '')),
+      (el) => !estCopilote(el) && (estVisibleEl(el) || Boolean(el.closest('[data-cp-bilan-raw="1"]')))
+        && /\.pdf\b/i.test((el.textContent || '') + ' ' + (el.getAttribute('href') || '') + ' ' + (el.getAttribute('onclick') || '')),
     ) || null;
   }
 
   function trouverConteneurTexteBilan() {
-    const candidats = [...document.querySelectorAll('pre, td, div')].filter((el) => {
+    const candidats = [...document.querySelectorAll('pre, td, div, p')].filter((el) => {
       if (estCopilote(el)) return false;
       if (el.dataset.cpBilanRaw === '1') return true;
       if (!estVisibleEl(el)) return false;
@@ -1810,7 +1812,7 @@
           || /\([^)]+$/.test(l)
           || /^(?:mm[3³]|g\/dL|mg\/L|mL\/|G\/L|T\/L|mmol\/L|UI\/L|µmol\/L|\(\d{2}\/\d{2}\/\d{2,4}\)$|\d{2}\/\d{2}\/\d{2,4}\)$)/.test(suiv);
         if (!coupee) break;
-        l = `${l} ${suiv}`.replace(/\/\s+mm/g, '/mm');
+        l = l.endsWith('/') ? `${l}${suiv}` : `${l} ${suiv}`.replace(/\/\s+mm/g, '/mm');
         i++;
       }
       out.push(l);
@@ -1866,11 +1868,26 @@
     cliquable(lienPdf).click();
   }
 
+  function extraireTexteAvecSautsDeLigne(el) {
+    if (!el) return '';
+    const html = (el.innerHTML || '')
+      .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|tr|li|h[1-6]|pre)>/gi, '\n')
+      .replace(/<\/(?:td|th)>/gi, ' ');
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    return tmp.textContent || '';
+  }
+
   function analyserBilanDansPage() {
     const lienPdf = trouverLienPdfBilan();
     const pdfNom = lienPdf ? propre(lienPdf.textContent) || 'Bilan.pdf' : '';
     const conteneur = trouverConteneurTexteBilan();
-    const texte = conteneur ? (conteneur.textContent || conteneur.innerText || '') : (RE_SIGNATURE_BILAN.test(document.body?.innerText || '') ? document.body.innerText : '');
+    const texteBrut = conteneur
+      ? extraireTexteAvecSautsDeLigne(conteneur)
+      : (RE_SIGNATURE_BILAN.test(document.body?.innerText || '') ? document.body.innerText : '');
+    const texte = texteBrut.split(/fin de compte[-\s]*rendu/i)[0] || texteBrut;
     if (!texte || !RE_SIGNATURE_BILAN.test(texte)) {
       return lienPdf ? { present: true, pdfSeul: true, pdfNom, lienPdf, estEcbu: /ecbu|urin/i.test(pdfNom) } : null;
     }
@@ -1893,9 +1910,9 @@
 
     for (const l of lignes) {
       if (!l || l.length < 2) continue;
-      if (RE_LIGNE_BRUIT_ADMIN.test(l)) continue;
+      if (RE_LIGNE_BRUIT_ADMIN.test(l) || RE_BOILERPLATE_LABO.test(l)) continue;
       if (/^Dossier n°|^[EÉ]dit[eé] le|^pr[eé]lev[eé] le/i.test(l)) continue;
-      if (/^\d{10,}$|^\d{2}\/\d{2}\/\d{4}$/.test(l)) continue;
+      if (/^\d{6,}$|^[A-Z]\d{6,}$|^\d{2}\/\d{2}\/\d{4}$/.test(l)) continue;
       if (/^(?:46|17)\s+(?:BD|RUE)|^\d+[A-Z]?\s+(?:RUE|BD|AVENUE|BOULEVARD|RTE|ROUTE)\b/i.test(l)) continue;
       if (/^(?:ATCD|EXAM|CAT|Pharmacie|Vidal API|Hospitalisation|Rappeler le patient|Note perso|Courrier|Revoir|Bio|Imagerie)$/i.test(l)) continue;
       if (/\.pdf$/i.test(l)) continue;
@@ -1907,7 +1924,8 @@
         secCourante = { titre: l, lignes: [] };
         continue;
       }
-      if (/^\d+(?:[.,]\d+)?\s*(?:G\/L|T\/L)\b/i.test(l)) continue;
+      if (/^\d+(?:[.,]\d+)?\s*(?:G\/L|T\/L|mmol\/L|µmol\/L|umol\/L)\b/i.test(l)) continue;
+      if (/^(?:Calcul\b|BP\s+\d|DdN\s*:|\d{2}\/\d{2}\/\d{4}\s*\(\d+\s*ans\))/i.test(l)) continue;
 
       const mesure = parserLigneMesure(l);
       if (mesure) {
@@ -2046,7 +2064,7 @@
       const lignes = b.lignesPropres?.length ? b.lignesPropres : ['Ce document est principalement dans la pièce jointe PDF (clique sur PDF pour l’ouvrir).'];
       for (const l of lignes) {
         const p = document.createElement('div');
-        const estFlag = /\*|anormal|positif|élev[eé]|diminu[eé]|rejet|critique/i.test(l);
+        const estFlag = /\s\*\s*[<>]?\s*\d|\*\s*[<>]?\s*\d|\b(?:anormal|positif|élev[eé]e?|diminu[eé]e?)\b/i.test(l);
         p.style.cssText = estFlag ? 'color:#b91c1c;font-weight:700;background:#fef2f2;padding:2px 5px;border-radius:4px' : 'color:#1e293b';
         p.textContent = l;
         body.append(p);
@@ -2163,6 +2181,7 @@
     if (ancrePdf && ancrePdf.parentElement === rawEl.parentElement) {
       ancrePdf.insertAdjacentElement('afterend', card);
     } else {
+      card.style.marginTop = '44px';
       rawEl.parentElement?.insertBefore(card, rawEl);
     }
   }
@@ -3844,7 +3863,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.23';
+    verSpan.textContent = 'v2.24';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3891,7 +3910,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.23';
+    bulleMob.title = 'Copilote V2.24';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
