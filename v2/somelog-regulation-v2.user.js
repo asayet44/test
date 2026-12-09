@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog Régulation (Bilans, ECBU, Remise en attente & CAT express)
 // @namespace    copilote-regulation-v2
-// @version      2.0
-// @description  Module dédié à la régulation Somelog (menu R) : filtres/tags ECBU sur la file, accès 1-clic dernier bilan / dernier passage, analyseur local des bilans APICRYPT & ECBU, phrases CAT express, validation 1-clic et remise en attente rapide. Ne touche pas aux constantes.
+// @version      2.1
+// @description  Module dédié à la régulation Somelog (menu R) : mise en forme lisible des bilans directement dans Somelog (essentiels + valeurs anormales en gras rouge + vue complète/agrandie), filtres ECBU sur la file, accès 1-clic dernier bilan/passage, CAT express et remise en attente rapide. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @updateURL    https://raw.githubusercontent.com/asayet44/test/main/v2/somelog-regulation-v2.user.js
 // @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/v2/somelog-regulation-v2.user.js
@@ -28,6 +28,7 @@
 
   const DEFAUT_CFG = {
     ouvrirBilanAuto: false,
+    formatterBilanAuto: true,
     hospitNonAuto: true,
     motifDefautAttente: 'En attente',
     replierDefaut: false,
@@ -236,31 +237,50 @@
   }
 
   /* =========================================================================
-     ANALYSEUR LOCAL DES BILANS INTÉGRÉS (APICRYPT / BIOLIANCE / ECBU / PDF)
+     ANALYSEUR LOCAL & MISE EN FORME LISIBLE DES BILANS (APICRYPT / ECBU / PDF)
      100 % local dans le navigateur : zéro donnée envoyée vers l'extérieur.
      ========================================================================= */
-  const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w|eosinophile|monocyte/i;
+  const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w/i;
   const RE_ECBU_CLES = /\b(ECBU|UROCULTURE|CYTOLOGIE URINAIRE|BACT[EÉ]RIOLOGIE URINAIRE|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE DES URINES|LEUCOCYTURIE|H[EÉ]MATURIE|ANTIBIOGRAMME|UFC\/mL|ESCHERICHIA COLI|E\.\s*COLI|KLEBSIELLA|PROTEUS|ENTEROCOCCUS|ENTEROBACTER|PSEUDOMONAS|STAPHYLOCOCCUS SAPROPHYTICUS|STREPTOCOCCUS AGALACTIAE|CULTURE ST[EÉ]RILE|FLORE POLYMORPHE)\b/i;
+  const RE_SIGNATURE_BILAN = /(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|IONOGRAMME|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i;
+  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|Nom naissance|Nom d'usage|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+NANTES|BLG\s|ARNOFR\b)/i;
+  const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
 
-  const ESSENTIELS_DEF = [
-    { label: 'Hb', re: /H[eé]moglobine\s+([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'Leuco', re: /LEUCOCYTES?\s+(?:\d+\/mm3[^\n]*?\n)?([*]?\s*\d+(?:[.,]\d+)?)\s*(?:G\/L|\/mm3)/i },
-    { label: 'PNN', re: /Neutrophiles\s+(?:\d+(?:[.,]\d+)?%\s+)?([*]?\s*\d+(?:[.,]\d+)?)\s*(?:\/mm3|G\/L)/i },
-    { label: 'Plaq', re: /PLAQUETTES?\s+(?:\d+\/mm3[^\n]*?\n)?([*]?\s*\d+(?:[.,]\d+)?)\s*(?:G\/L|\/mm3)/i },
-    { label: 'CRP', re: /\bCRP\b[^\d*]{0,20}([*]?\s*<?\s*\d+(?:[.,]\d+)?)\s*mg/i },
-    { label: 'Créat', re: /Cr[eé]atinine\s+([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'DFG', re: /(?:DFG|CKD-?EPI|MDRD)[^\d*]{0,20}([*]?\s*>?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'K+', re: /Potassium\s+([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'Na+', re: /Sodium\s+([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'TSH', re: /\bTSH\b[^\d*]{0,20}([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'Tropo', re: /Troponine[^\d*]{0,25}([*]?\s*<?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'D-Dim', re: /D-?Dim[eè]res?[^\d*]{0,20}([*]?\s*<?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'ASAT', re: /\b(?:ASAT|TGO)\b[^\d*]{0,15}([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'ALAT', re: /\b(?:ALAT|TGP)\b[^\d*]{0,15}([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'GGT', re: /\b(?:GGT|Gamma[\s-]*GT)\b[^\d*]{0,15}([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'Lipase', re: /\bLipase\b[^\d*]{0,15}([*]?\s*\d+(?:[.,]\d+)?)/i },
-    { label: 'INR', re: /\bINR\b[^\d*]{0,15}([*]?\s*\d+(?:[.,]\d+)?)/i },
+  const ESSENTIELS_ORDRE = [
+    { key: 'hb', label: 'Hémoglobine', re: /^H[eé]moglobine\b/i },
+    { key: 'leuco', label: 'Leucocytes', re: /^LEUCOCYTES?\b/i },
+    { key: 'pnn', label: 'PNN', re: /^Polynucl[eé]aires?\s+Neutrophiles?\b|^PNN\b/i },
+    { key: 'plaq', label: 'Plaquettes', re: /^(?:NUM[EÉ]RATION\s+DES\s+)?PLAQUETTES?\b/i },
+    { key: 'crp', label: 'CRP', re: /^(?:CRP|Prot[eé]ine\s+C[\s-]*r[eé]active)\b/i },
+    { key: 'creat', label: 'Créatinine', re: /^Cr[eé]atinine\b/i },
+    { key: 'dfg', label: 'DFG (CKD-EPI)', re: /^(?:ESTIMATION\s+DU\s+)?DFG\b|CKD-?EPI|MDRD/i },
+    { key: 'na', label: 'Sodium (Na+)', re: /^(?:Sodium|Natr[eé]mie)\b/i },
+    { key: 'k', label: 'Potassium (K+)', re: /^(?:Potassium|Kali[eé]mie)\b/i },
+    { key: 'cl', label: 'Chlore (Cl-)', re: /^(?:Chlore|Chlor[eé]mie)\b/i },
+    { key: 'bicar', label: 'Bicarbonates', re: /^(?:Bicarbonates?|R[eé]serve\s+alcaline|CO2\s+total)\b/i },
+    { key: 'uree', label: 'Urée', re: /^Ur[eé]e\b/i },
+    { key: 'gly', label: 'Glycémie', re: /^Glyc[eé]mie|^Glucose\b/i },
+    { key: 'ca', label: 'Calcium', re: /^Calcium|Calc[eé]mie/i },
+    { key: 'asat', label: 'ASAT (TGO)', re: /^(?:ASAT|TGO|Transaminases?\s+ASAT)\b/i },
+    { key: 'alat', label: 'ALAT (TGP)', re: /^(?:ALAT|TGP|Transaminases?\s+ALAT)\b/i },
+    { key: 'ggt', label: 'GGT', re: /^(?:GGT|Gamma[\s-]*GT)\b/i },
+    { key: 'pal', label: 'PAL', re: /^(?:PAL|Phosphatases?\s+alcalines?)\b/i },
+    { key: 'bili', label: 'Bilirubine', re: /^Bilirubine(?:\s+totale)?\b/i },
+    { key: 'lipase', label: 'Lipase', re: /^Lipase\b/i },
+    { key: 'tropo', label: 'Troponine', re: /^Troponine/i },
+    { key: 'ddim', label: 'D-Dimères', re: /^D-?Dim[eè]res?/i },
+    { key: 'bnp', label: 'BNP', re: /^(?:NT-?pro)?BNP\b/i },
+    { key: 'inr', label: 'INR', re: /^INR\b/i },
+    { key: 'tp', label: 'TP', re: /^(?:TP|Taux\s+de\s+prothrombine)\b/i },
+    { key: 'tsh', label: 'TSH', re: /^TSH\b/i },
+    { key: 'bhcg', label: 'Bêta-HCG', re: /^(?:B[eê]ta[\s-]*)?HCG\b/i },
   ];
+
+  const nettoyerApicrypt = (s) => propre(s)
+    .replace(/m≤/g, 'm²')
+    .replace(/n∫/g, 'n°')
+    .replace(/\/mm3\b/gi, '/mm³')
+    .replace(/µ3\b/g, 'fL');
 
   function trouverLienPdf() {
     return [...document.querySelectorAll('a, [onclick]')].find(
@@ -268,96 +288,167 @@
     ) || null;
   }
 
-  function extraireTexteBilan() {
-    // Cherche la zone contenant un compte-rendu labo (APICRYPT / BIOLIANCE / HEMATOLOGIE / BIOCHIMIE / ECBU)
-    const bodyTxt = document.body?.innerText || '';
-    if (!/(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i.test(bodyTxt)) {
-      return '';
+  function trouverConteneurTexteBilan() {
+    const candidats = [...document.querySelectorAll('pre, td, div')].filter((el) => {
+      if (estUi(el)) return false;
+      if (el.dataset.cpBilanRaw === '1') return true;
+      if (!estVisible(el)) return false;
+      const t = el.innerText || '';
+      if (t.length < 180 || !RE_SIGNATURE_BILAN.test(t)) return false;
+      // Refuse un conteneur qui englobe le formulaire CAT ou les 5 onglets
+      if (el.querySelector('textarea, select')) return false;
+      return true;
+    });
+    // Garde le conteneur le plus précis (feuille contenant le bilan complet)
+    const feuilles = candidats.filter((el) => !candidats.some((autre) => autre !== el && el.contains(autre)));
+    return feuilles[0] || null;
+  }
+
+  function joindreLignesApicrypt(texte) {
+    const brutes = texte.split('\n').map(nettoyerApicrypt).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < brutes.length; i++) {
+      let l = brutes[i];
+      while (i + 1 < brutes.length) {
+        const suiv = brutes[i + 1];
+        const coupee = l.endsWith('(') || l.endsWith('<') || l.endsWith('>') || /\/$/.test(l)
+          || /\([^)]+$/.test(l)
+          || /^(?:mm[3³]|g\/dL|mg\/L|mL\/|G\/L|T\/L|mmol\/L|UI\/L|µmol\/L|\(\d{2}\/\d{2}\/\d{2,4}\)$|\d{2}\/\d{2}\/\d{2,4}\)$)/.test(suiv);
+        if (!coupee) break;
+        l = `${l} ${suiv}`.replace(/\/\s+mm/g, '/mm');
+        i++;
+      }
+      out.push(l);
     }
-    return bodyTxt;
+    return out;
+  }
+
+  function testerHorsNorme(ligne, valeurNum, normeTxt) {
+    if (/\s\*\s*[<>]?\s*\d|\d\s*\*\s|\*\s*[<>]?\s*\d/.test(ligne)) return true;
+    if (!Number.isFinite(valeurNum) || !normeTxt) return false;
+    const mPlage = normeTxt.match(/(\d+(?:[.,]\d+)?)\s*[àa-]\s*(\d+(?:[.,]\d+)?)/);
+    if (mPlage) {
+      const lo = parseFloat(mPlage[1].replace(',', '.'));
+      const hi = parseFloat(mPlage[2].replace(',', '.'));
+      if (Number.isFinite(lo) && Number.isFinite(hi)) return valeurNum < lo || valeurNum > hi;
+    }
+    const mMax = normeTxt.match(/<\s*=?\s*(\d+(?:[.,]\d+)?)/);
+    if (mMax) {
+      const hi = parseFloat(mMax[1].replace(',', '.'));
+      if (Number.isFinite(hi)) return valeurNum >= hi;
+    }
+    const mMin = normeTxt.match(/>\s*=?\s*(\d+(?:[.,]\d+)?)/);
+    if (mMin) {
+      const lo = parseFloat(mMin[1].replace(',', '.'));
+      if (Number.isFinite(lo)) return valeurNum <= lo;
+    }
+    return false;
+  }
+
+  function parserLigneMesure(l) {
+    // Exemples Bioliance :
+    // "Hémoglobine 15.3g/dL(13.5 à 17.5)15.2 (15/12/25)"
+    // "Polynucléaires Neutrophiles 52.7% 4200/mm³(1700 à 7500)4194 (15/12/25)"
+    // "Polynucléaires Basophiles 1.1% * 88/mm³(< 60) 78 (15/12/25)"
+    // "ESTIMATION DU DFG (CKD-EPI) 124.6mL/mn/1.73m² 105.1 (11/02/25)"
+    // "CRP 0.6mg/L (< 5) 0.6 (11/02/25)"
+    // "CREATININE 7.8mg/L (6.7 à 11.7)"
+    const m = l.match(/^([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9'’()./\s-]{1,46}?)\s+((?:\d+(?:[.,]\d+)?%\s+)?(?:\*\s*)?[<>]?\s*\d+(?:[.,]\d+)?\s*(?:mL\/mn\/1[.,]73m²|mL\/min\/1[.,]73m²|\/[a-zA-Z0-9²³µ]+|[a-zA-Z%µ°²³]+(?:\/[a-zA-Z0-9²³µ.]+)*)?)\s*(?:\(([^()]{2,36})\))?\s*(.*)$/);
+    if (!m) return null;
+    const label = propre(m[1]);
+    if (!label || /^(?:(?:Le|Du|Au|Tel|Dossier|Page|Edit[eé]|Pr[eé]lev[eé])\b|\d)/i.test(label)) return null;
+    const valBrute = propre(m[2]);
+    // Si 2 nombres (ex. "52.7% 4200/mm³"), la valeur comparée à la norme est le 2e nombre
+    const nums = [...valBrute.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((x) => parseFloat(x[1].replace(',', '.')));
+    const valNum = nums.length >= 2 && /%/.test(valBrute) ? nums[1] : nums[0];
+    const valPropre = valBrute.replace(/^\*\s*/, '').replace(/\s+\*\s+/, ' ').replace(/(\d)([a-zA-Zµ/%])/g, '$1 $2');
+    const norme = m[3] ? propre(m[3]) : '';
+    const reste = propre(m[4] || '');
+    // Garde l'antériorité si elle ressemble à "15.2 (15/12/25)" ou "(15/12/25)"
+    const ant = /\d{2}\/\d{2}\/\d{2,4}/.test(reste) ? reste : '';
+    const anormal = testerHorsNorme(l, valNum, norme);
+    const mineur = anormal && RE_BRUIT_MINEUR.test(label);
+    return { label, val: valPropre, norme, ant, anormal, mineur, brut: l };
   }
 
   function analyserBilanDansPage() {
     const lienPdf = trouverLienPdf();
     const pdfNom = lienPdf ? propre(lienPdf.textContent) || 'Bilan.pdf' : '';
-    const texte = extraireTexteBilan();
-    if (!texte) {
+    const conteneur = trouverConteneurTexteBilan();
+    const texte = conteneur ? (conteneur.textContent || conteneur.innerText || '') : (RE_SIGNATURE_BILAN.test(document.body?.innerText || '') ? document.body.innerText : '');
+
+    if (!texte || !RE_SIGNATURE_BILAN.test(texte)) {
       return lienPdf ? { present: true, pdfSeul: true, pdfNom, lienPdf, estEcbu: /ecbu|urin/i.test(pdfNom) } : null;
     }
 
     const estEcbu = RE_ECBU_CLES.test(texte);
-    const lignes = texte.split('\n').map(propre).filter(Boolean);
+    const mDatePrel = texte.match(/pr[eé]lev[eé]\s+le\s+(\d{2}\/\d{2}\/\d{4}(?:\s+[àa]\s+\d{2}:\d{2})?)/i);
+    const datePrelev = mDatePrel ? propre(mDatePrel[1]) : '';
+    const lignes = joindreLignesApicrypt(texte);
 
-    // 1. Hors normes : lignes avec * (marqueur labo APICRYPT) OU valeur hors intervalle "(min à max)" / "(< max)" / "(> min)"
+    const sections = [];
+    let secCourante = { titre: 'Résultats', lignes: [] };
+    const pushSec = () => { if (secCourante.lignes.length) sections.push(secCourante); };
+
     const anomaliesMajeures = [];
     const anomaliesMineures = [];
+    const essentielsMap = new Map();
     const vusAnom = new Set();
 
-    // Rejoint les lignes coupées au milieu d'une unité (ex. "Polynucléaires Basophiles 1.1% * 88/mm3(<" + "60)")
-    const lignesJointes = [];
-    for (let i = 0; i < lignes.length; i++) {
-      let l = lignes[i];
-      if ((l.endsWith('(') || l.endsWith('<') || l.endsWith('>') || /\/$/.test(l) || /\([^)]+$/.test(l)) && i + 1 < lignes.length) {
-        l = `${l} ${lignes[++i]}`;
-      }
-      lignesJointes.push(l);
-    }
+    for (const l of lignes) {
+      if (!l || l.length < 2) continue;
+      if (RE_LIGNE_BRUIT_ADMIN.test(l)) continue;
+      if (/^Dossier n°|^[EÉ]dit[eé] le|^pr[eé]lev[eé] le/i.test(l)) continue;
+      if (/^\d{10,}$|^\d{2}\/\d{2}\/\d{4}$/.test(l)) continue; // IPP / DDN isolée dans l'en-tête APICRYPT
+      if (/^(?:46|17)\s+(?:BD|RUE)|^\d+\s+(?:RUE|BD|AVENUE|BOULEVARD)\b/i.test(l)) continue;
+      if (/^(?:ATCD|EXAM|CAT|Pharmacie|Vidal API|Hospitalisation|Rappeler le patient|Note perso|Courrier|Revoir|Bio|Imagerie)$/i.test(l)) continue;
 
-    for (const l of lignesJointes) {
-      if (l.length < 6 || l.length > 160) continue;
-      if (/^(Tous les r[eé]sultats|ACCREDITATION|Liste des sites|Laboratoire|Biologiste|Tel:|Edit[eé] le|Dossier n)/i.test(l)) continue;
-
-      let horsNorme = /\s\*\s*\d|\d\s*\*\s|\*\s*[<>]?\s*\d/.test(l);
-
-      // Vérif numérique directe sur "(min à max)" ou "(< max)" ou "(> min)"
-      if (!horsNorme) {
-        const mPlage = l.match(/(\d+(?:[.,]\d+)?)\s*(?:[a-zA-Z%µ/³°²]*)\s*\(\s*(\d+(?:[.,]\d+)?)\s*[àa-]\s*(\d+(?:[.,]\d+)?)\s*\)/);
-        if (mPlage) {
-          const v = parseFloat(mPlage[1].replace(',', '.'));
-          const lo = parseFloat(mPlage[2].replace(',', '.'));
-          const hi = parseFloat(mPlage[3].replace(',', '.'));
-          if (Number.isFinite(v) && Number.isFinite(lo) && Number.isFinite(hi) && (v < lo || v > hi)) horsNorme = true;
-        }
-        const mMax = !horsNorme && l.match(/(\d+(?:[.,]\d+)?)\s*(?:[a-zA-Z%µ/³°²]*)\s*\(\s*<\s*(\d+(?:[.,]\d+)?)\s*\)/);
-        if (mMax) {
-          const v = parseFloat(mMax[1].replace(',', '.'));
-          const hi = parseFloat(mMax[2].replace(',', '.'));
-          if (Number.isFinite(v) && Number.isFinite(hi) && v >= hi) horsNorme = true;
-        }
-        const mMin = !horsNorme && l.match(/(\d+(?:[.,]\d+)?)\s*(?:[a-zA-Z%µ/³°²]*)\s*\(\s*>\s*(\d+(?:[.,]\d+)?)\s*\)/);
-        if (mMin) {
-          const v = parseFloat(mMin[1].replace(',', '.'));
-          const lo = parseFloat(mMin[2].replace(',', '.'));
-          if (Number.isFinite(v) && Number.isFinite(lo) && v <= lo) horsNorme = true;
-        }
+      if (RE_TITRE_SECTION.test(l)) {
+        pushSec();
+        secCourante = { titre: l, lignes: [] };
+        continue;
       }
 
-      if (horsNorme) {
-        const clean = l.replace(/\s*\d{2}\/\d{2}\/\d{2,4}\)?\s*$/, '').replace(/\s+\d+(?:[.,]\d+)?\s*\(\d{2}\/\d{2}\/\d{2,4}\)$/, '').trim();
-        const k = simple(clean).slice(0, 45);
-        if (vusAnom.has(k)) continue;
-        vusAnom.add(k);
-        if (RE_BRUIT_MINEUR.test(clean)) anomaliesMineures.push(clean);
-        else anomaliesMajeures.push(clean);
+      // Lignes unitaires doublons juste après /mm³ (ex. "7.97G/L (4.00 à 10.00)" ou "339.0G/L (150.0 à 400.0)" ou "4.93T/L")
+      if (/^\d+(?:[.,]\d+)?\s*(?:G\/L|T\/L)\b/i.test(l)) continue;
+
+      const mesure = parserLigneMesure(l);
+      if (mesure) {
+        secCourante.lignes.push({ kind: 'mesure', ...mesure });
+        if (mesure.anormal) {
+          const k = simple(mesure.label).slice(0, 40);
+          if (!vusAnom.has(k)) {
+            vusAnom.add(k);
+            if (mesure.mineur) anomaliesMineures.push(mesure);
+            else anomaliesMajeures.push(mesure);
+          }
+        }
+        // Classe dans les Essentiels selon l'ordre clinique du médecin
+        for (const def of ESSENTIELS_ORDRE) {
+          if (!essentielsMap.has(def.key) && def.re.test(mesure.label)) {
+            essentielsMap.set(def.key, { ...mesure, labelCourt: def.label });
+            break;
+          }
+        }
+      } else if (l.length >= 4 && l.length <= 180) {
+        // Ligne texte informative (ex. germe ECBU, antibiogramme, conclusion bio)
+        const estAtbS = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bS\b/i.test(l);
+        const estAtbR = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bR\b/i.test(l);
+        if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire/i.test(l)) {
+          secCourante.lignes.push({ kind: 'texte', texte: l, estAtbS, estAtbR });
+        }
       }
     }
+    pushSec();
 
-    // 2. Essentiels bio (même quand normaux, pour rassurer d'un coup d'œil)
-    const essentiels = [];
-    for (const def of ESSENTIELS_DEF) {
-      const m = texte.match(def.re);
-      if (m) {
-        const val = propre(m[1]).replace(/^\*\s*/, '');
-        essentiels.push(`${def.label} ${val}`);
-      }
-    }
+    const essentiels = ESSENTIELS_ORDRE.filter((d) => essentielsMap.has(d.key)).map((d) => essentielsMap.get(d.key));
 
-    // 3. Bloc spécifique ECBU (leucocyturie, hématurie, germe, antibiogramme S / R)
+    // Bloc spécifique ECBU
     let ecbu = null;
     if (estEcbu) {
-      const leuco = (texte.match(/Leucocytes[^\n]{0,40}/i) || [''])[0];
-      const hemat = (texte.match(/H[eé]maties[^\n]{0,40}/i) || [''])[0];
-      const germes = lignesJointes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Culture st[eé]rile|Absence de germe|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 3);
+      const leuco = (texte.match(/Leucocytes[^\n]{0,45}/i) || [''])[0];
+      const hemat = (texte.match(/H[eé]maties[^\n]{0,45}/i) || [''])[0];
+      const germes = lignes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Culture st[eé]rile|Absence de germe|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 3);
       const atbS = [];
       const atbR = [];
       const reAtb = /\b(Amoxicilline(?:\s*\+\s*ac\.?\s*clav)?|Augmentin|Pivm[eé]cillinam|M[eé]cillinam|Fosfomycine|Nitrofuranto[iï]ne|Furadantine|C[eé]fixime|Ceftriaxone|C[eé]fotaxime|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Trim[eé]thoprime|Bactrim)\b[^\n]{0,25}\b([SRI])\b/gi;
@@ -366,7 +457,7 @@
         if (m[2].toUpperCase() === 'S' && !atbS.includes(nomAtb)) atbS.push(nomAtb);
         else if (m[2].toUpperCase() === 'R' && !atbR.includes(nomAtb)) atbR.push(nomAtb);
       }
-      ecbu = { leuco: propre(leuco), hemat: propre(hemat), germes, atbS: atbS.slice(0, 8), atbR: atbR.slice(0, 6) };
+      ecbu = { leuco: nettoyerApicrypt(leuco), hemat: nettoyerApicrypt(hemat), germes, atbS: atbS.slice(0, 8), atbR: atbR.slice(0, 6) };
     }
 
     return {
@@ -374,12 +465,206 @@
       pdfSeul: false,
       pdfNom,
       lienPdf,
+      conteneur,
+      datePrelev,
       estEcbu,
-      anomaliesMajeures: anomaliesMajeures.slice(0, 8),
-      anomaliesMineures: anomaliesMineures.slice(0, 4),
-      essentiels: essentiels.slice(0, 8),
+      essentiels,
+      anomaliesMajeures: anomaliesMajeures.slice(0, 12),
+      anomaliesMineures: anomaliesMineures.slice(0, 6),
+      sections,
       ecbu,
+      sig: `${datePrelev}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${sections.length}`,
     };
+  }
+
+  function creerTableauMesures(mesures, compact = false) {
+    const tbl = document.createElement('table');
+    tbl.className = 'cp-bio-tbl' + (compact ? ' compact' : '');
+    const tbody = document.createElement('tbody');
+    for (const m of mesures) {
+      const tr = document.createElement('tr');
+      if (m.anormal) tr.className = m.mineur ? 'mineur' : 'anormal';
+      const tdNom = document.createElement('td');
+      tdNom.className = 'c-nom';
+      tdNom.textContent = m.labelCourt || m.label;
+      const tdVal = document.createElement('td');
+      tdVal.className = 'c-val';
+      tdVal.textContent = (m.anormal ? '* ' : '') + m.val;
+      const tdRef = document.createElement('td');
+      tdRef.className = 'c-ref';
+      tdRef.textContent = [m.norme && `(${m.norme})`, !compact && m.ant].filter(Boolean).join(' · ');
+      tr.append(tdNom, tdVal, tdRef);
+      tbody.append(tr);
+    }
+    tbl.append(tbody);
+    return tbl;
+  }
+
+  function construireVueBilanComplet(b, dansModale = false) {
+    const wrap = document.createElement('div');
+    wrap.className = 'cp-bio-complet';
+
+    // 1. Essentiels tout en haut (Hb, Leuco, PNN, Plaq, CRP, Créat, DFG, Iono…)
+    if (b.essentiels.length) {
+      const secEss = document.createElement('div');
+      secEss.className = 'cp-bio-sec';
+      secEss.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h ess', textContent: 'Essentiels' }));
+      secEss.append(creerTableauMesures(b.essentiels, false));
+      wrap.append(secEss);
+    }
+
+    // 2. ECBU si détecté
+    if (b.estEcbu && b.ecbu) {
+      const secE = document.createElement('div');
+      secE.className = 'cp-bio-sec';
+      secE.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h ecbu', textContent: 'Synthèse ECBU' }));
+      const body = document.createElement('div');
+      body.style.cssText = 'padding:6px 8px;font-size:12px;display:flex;flex-direction:column;gap:3px';
+      for (const line of [b.ecbu.leuco, b.ecbu.hemat, ...b.ecbu.germes].filter(Boolean)) {
+        body.append(Object.assign(document.createElement('div'), { textContent: line }));
+      }
+      if (b.ecbu.atbS.length) {
+        const s = document.createElement('div');
+        s.style.cssText = 'color:#15803d;font-weight:700';
+        s.textContent = `Sensible (S) : ${b.ecbu.atbS.join(', ')}`;
+        body.append(s);
+      }
+      if (b.ecbu.atbR.length) {
+        const r = document.createElement('div');
+        r.style.cssText = 'color:#b91c1c;font-weight:600';
+        r.textContent = `Résistant (R) : ${b.ecbu.atbR.join(', ')}`;
+        body.append(r);
+      }
+      secE.append(body);
+      wrap.append(secE);
+    }
+
+    // 3. Bilan complet par section (toutes les valeurs anormales selon le labo en gras rouge)
+    for (const sec of b.sections) {
+      const box = document.createElement('div');
+      box.className = 'cp-bio-sec';
+      box.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h', textContent: sec.titre }));
+      const mesures = sec.lignes.filter((x) => x.kind === 'mesure');
+      const textes = sec.lignes.filter((x) => x.kind === 'texte');
+      if (mesures.length) box.append(creerTableauMesures(mesures, false));
+      for (const tx of textes) {
+        const p = document.createElement('div');
+        p.style.cssText = 'padding:3px 8px;font-size:11.5px;' + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : tx.estAtbR ? 'color:#b91c1c;font-weight:600;background:#fef2f2' : 'color:#334155');
+        p.textContent = tx.texte;
+        box.append(p);
+      }
+      wrap.append(box);
+    }
+
+    if (!dansModale && !b.sections.length && !b.essentiels.length) {
+      wrap.append(Object.assign(document.createElement('div'), {
+        textContent: 'Format non structuré — clique « Texte brut » pour lire le compte-rendu complet.',
+        style: 'padding:8px;font-size:12px;color:#64748b',
+      }));
+    }
+    return wrap;
+  }
+
+  function ouvrirModaleBilanComplet(b) {
+    document.getElementById('copilote-regul-bio-modal')?.remove();
+    const fond = document.createElement('div');
+    fond.id = 'copilote-regul-bio-modal';
+    fond.style.cssText = 'position:fixed;inset:0;z-index:2147483635;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:12px;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1d2a3a';
+    const fermer = () => { document.removeEventListener('keydown', onKey); fond.remove(); };
+    fond.addEventListener('click', (e) => { if (e.target === fond) fermer(); });
+
+    const mod = document.createElement('div');
+    mod.style.cssText = 'width:min(96vw,680px);max-height:88vh;background:#fff;border:2px solid #2e9678;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.28);display:flex;flex-direction:column;overflow:hidden';
+
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;background:#2e9678;color:#fff;font-weight:700';
+    head.append(Object.assign(document.createElement('span'), {
+      textContent: `Bilan complet${etat.infos?.nom ? ' · ' + etat.infos.nom : ''}${b.datePrelev ? ' (' + b.datePrelev + ')' : ''}`,
+    }));
+    const bX = document.createElement('button');
+    bX.type = 'button';
+    bX.textContent = '×';
+    bX.style.cssText = 'border:0;background:rgba(255,255,255,.22);color:#fff;border-radius:6px;padding:2px 9px;font-size:16px;cursor:pointer';
+    bX.onclick = fermer;
+    head.append(bX);
+
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:10px 12px;overflow-y:auto;flex:1';
+    body.append(construireVueBilanComplet(b, true));
+
+    const onKey = (e) => { if (e.key === 'Escape') fermer(); };
+    document.addEventListener('keydown', onKey);
+
+    mod.append(head, body);
+    fond.append(mod);
+    document.body.appendChild(fond);
+  }
+
+  let modeTexteBrut = false;
+  function appliquerVueLisibleDansCadre(b) {
+    const existant = document.getElementById('copilote-regul-bilan-inline');
+    if (!b || b.pdfSeul || !b.conteneur || !b.conteneur.isConnected || !lireCfg().formatterBilanAuto) {
+      if (existant) existant.remove();
+      for (const raw of document.querySelectorAll('[data-cp-bilan-raw="1"]')) {
+        raw.style.display = '';
+        delete raw.dataset.cpBilanRaw;
+      }
+      return;
+    }
+
+    const rawEl = b.conteneur;
+    rawEl.dataset.cpBilanRaw = '1';
+
+    if (existant && existant.dataset.sig === `${b.sig}|${modeTexteBrut ? 1 : 0}`) {
+      rawEl.style.display = modeTexteBrut ? '' : 'none';
+      return;
+    }
+    existant?.remove();
+
+    const card = document.createElement('div');
+    card.id = 'copilote-regul-bilan-inline';
+    card.dataset.sig = `${b.sig}|${modeTexteBrut ? 1 : 0}`;
+    card.style.cssText = 'margin:6px 4px 10px;background:#fff;border:1.5px solid #2e9678;border-radius:10px;overflow:hidden;font:12.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1d2a3a;box-shadow:0 2px 8px rgba(0,0,0,.08)';
+
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 9px;background:#2e9678;color:#fff;font-weight:700;font-size:12px';
+    const titre = document.createElement('span');
+    const nbAnom = b.anomaliesMajeures.length;
+    titre.textContent = `${b.estEcbu ? 'ECBU' : 'Bilan'}${b.datePrelev ? ' · ' + b.datePrelev : ''}${nbAnom ? ` · ${nbAnom} hors norme(s)` : ' · RAS'}`;
+    const acts = document.createElement('span');
+    acts.style.cssText = 'display:flex;gap:4px;align-items:center';
+    const mkTopBtn = (txt, fn) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = txt;
+      btn.style.cssText = 'border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.18);color:#fff;border-radius:5px;padding:2px 7px;font-size:11px;font-weight:600;cursor:pointer';
+      btn.onclick = fn;
+      return btn;
+    };
+    if (b.lienPdf && b.lienPdf.isConnected) {
+      acts.append(mkTopBtn('PDF', () => cliquable(b.lienPdf).click()));
+    }
+    acts.append(
+      mkTopBtn('Agrandir', () => ouvrirModaleBilanComplet(b)),
+      mkTopBtn(modeTexteBrut ? 'Vue lisible' : 'Texte brut', () => {
+        modeTexteBrut = !modeTexteBrut;
+        appliquerVueLisibleDansCadre(b);
+      }),
+    );
+    bar.append(titre, acts);
+    card.append(bar);
+
+    if (!modeTexteBrut) {
+      const corpsInline = document.createElement('div');
+      corpsInline.style.cssText = 'padding:6px';
+      corpsInline.append(construireVueBilanComplet(b, false));
+      card.append(corpsInline);
+      rawEl.style.display = 'none';
+    } else {
+      rawEl.style.display = '';
+    }
+
+    rawEl.parentElement?.insertBefore(card, rawEl);
   }
 
   /* =========================================================================
@@ -770,7 +1055,28 @@
     #copilote-regul.mobile.replie { right: 66px; bottom: 225px; width: 48px; height: 48px; border: 0; background: transparent; box-shadow: none; overflow: visible; }
     #copilote-regul.mobile.replie .tete { display: none; }
     #copilote-regul.mobile.replie .bulle-mob { display: flex; }
+    /* Mise en forme lisible des bilans (inline dans Somelog + panneau + modale) */
+    .cp-bio-complet { display: flex; flex-direction: column; gap: 7px; }
+    .cp-bio-sec { border: 1px solid #e2e8f0; border-radius: 7px; overflow: hidden; background: #fff; }
+    .cp-bio-sec-h { padding: 4px 8px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px; border-bottom: 1px solid #e2e8f0; }
+    .cp-bio-sec-h.ess { background: #e8f6ee; color: #1a6d3c; border-bottom-color: #9dd9b6; }
+    .cp-bio-sec-h.ecbu { background: #eff6ff; color: #1e40af; border-bottom-color: #bfdbfe; }
+    .cp-bio-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .cp-bio-tbl.compact { font-size: 11px; }
+    .cp-bio-tbl td { padding: 4px 7px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+    .cp-bio-tbl.compact td { padding: 3px 5px; }
+    .cp-bio-tbl tr:last-child td { border-bottom: 0; }
+    .cp-bio-tbl td.c-nom { color: #1e293b; font-weight: 500; }
+    .cp-bio-tbl td.c-val { color: #0f172a; font-weight: 700; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+    .cp-bio-tbl td.c-ref { color: #64748b; font-size: 10.5px; text-align: right; }
+    .cp-bio-tbl tr.anormal { background: #fef2f2; }
+    .cp-bio-tbl tr.anormal td.c-nom { color: #991b1b; font-weight: 700; border-left: 3px solid #dc2626; }
+    .cp-bio-tbl tr.anormal td.c-val { color: #b91c1c; font-weight: 800; }
+    .cp-bio-tbl tr.mineur { background: #fffbeb; }
+    .cp-bio-tbl tr.mineur td.c-nom { color: #92400e; border-left: 3px solid #f59e0b; }
+    .cp-bio-tbl tr.mineur td.c-val { color: #b45309; font-weight: 700; }
   `;
+  if (!document.getElementById('copilote-regul-css')) document.head.appendChild(css);
 
   const estMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 760;
 
@@ -808,6 +1114,7 @@
     const bilanLive = analyserBilanDansPage();
     if (bilanLive) {
       etat.bilan = bilanLive;
+      appliquerVueLisibleDansCadre(bilanLive);
       if (bilanLive.estEcbu && infos.nom && !lireTag(infos.nom)) {
         sauverTag(infos.nom, 'ECBU');
       }
@@ -823,10 +1130,7 @@
         pdfSeul: etat.bilan.pdfSeul,
         pdfNom: etat.bilan.pdfNom,
         estEcbu: etat.bilan.estEcbu,
-        maj: etat.bilan.anomaliesMajeures,
-        min: etat.bilan.anomaliesMineures,
-        ess: etat.bilan.essentiels,
-        ecbu: etat.bilan.ecbu,
+        sig: etat.bilan.sig || '',
       } : null,
     });
     if (!forcer && cle === dernierRenduCle) return;
@@ -882,21 +1186,33 @@
       cardBio.className = 'card';
 
       const headBio = document.createElement('div');
-      headBio.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px';
+      headBio.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
       headBio.append(Object.assign(document.createElement('span'), {
         className: 'sec-t',
-        textContent: b.estEcbu ? 'ECBU détecté' : (b.pdfSeul ? 'Bilan PDF' : 'Synthèse bilan'),
+        textContent: b.estEcbu ? 'ECBU détecté' : (b.pdfSeul ? 'Bilan PDF' : 'Essentiels bilan'),
         style: b.estEcbu ? 'color:#1e40af' : '',
       }));
+      const bioBtns = document.createElement('span');
+      bioBtns.style.cssText = 'display:flex;gap:4px';
+      if (!b.pdfSeul) {
+        const bGrand = document.createElement('button');
+        bGrand.type = 'button';
+        bGrand.className = 'tel-btn';
+        bGrand.textContent = 'Complet';
+        bGrand.title = 'Ouvrir le bilan complet en grand';
+        bGrand.onclick = () => ouvrirModaleBilanComplet(b);
+        bioBtns.append(bGrand);
+      }
       if (b.lienPdf && b.lienPdf.isConnected) {
         const bPdf = document.createElement('button');
         bPdf.type = 'button';
         bPdf.className = 'tel-btn';
         bPdf.style.cssText = 'background:#eff6ff;color:#1e40af;border-color:#bfdbfe';
-        bPdf.textContent = 'Ouvrir PDF';
+        bPdf.textContent = 'PDF';
         bPdf.onclick = () => cliquable(b.lienPdf).click();
-        headBio.append(bPdf);
+        bioBtns.append(bPdf);
       }
+      headBio.append(bioBtns);
       cardBio.append(headBio);
 
       if (b.estEcbu && b.ecbu) {
@@ -915,35 +1231,42 @@
       }
 
       if (!b.pdfSeul) {
-        if (b.anomaliesMajeures.length) {
-          for (const a of b.anomaliesMajeures) {
+        // Tableau compact des Essentiels (Hb, Leuco, PNN, Plaq, CRP, Créat, DFG, Iono...) avec hors-normes en gras rouge
+        if (b.essentiels?.length) {
+          const boxTbl = document.createElement('div');
+          boxTbl.style.cssText = 'border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;background:#fff';
+          boxTbl.append(creerTableauMesures(b.essentiels, true));
+          cardBio.append(boxTbl);
+        }
+
+        // Anomalies hors essentiels (pour ne jamais rater une ligne anormale ailleurs dans le bilan)
+        const keysEss = new Set((b.essentiels || []).map((e) => simple(e.label)));
+        const autresAnom = (b.anomaliesMajeures || []).filter((a) => !keysEss.has(simple(a.label)));
+        if (autresAnom.length) {
+          for (const a of autresAnom.slice(0, 5)) {
             const d = document.createElement('div');
             d.className = 'anom';
-            d.textContent = a;
+            d.textContent = `${a.label} : ${a.val}${a.norme ? ' (' + a.norme + ')' : ''}`;
             cardBio.append(d);
           }
-          cardBio.append(mkBtn('Insérer anomalies dans CAT', 'btn-sec', () => {
-            const resumeTxt = 'Bio : ' + b.anomaliesMajeures.slice(0, 4).join(' ; ');
-            insererTexteCAT(resumeTxt);
-          }));
-        } else if (!b.estEcbu) {
+        } else if (!b.anomaliesMajeures?.length && !b.estEcbu) {
           const ok = document.createElement('div');
           ok.className = 'ok-box';
           ok.textContent = 'Aucune anomalie majeure détectée';
           cardBio.append(ok);
         }
 
-        if (b.essentiels.length) {
-          const ess = document.createElement('div');
-          ess.style.cssText = 'font-size:11px;color:#334155;font-weight:500';
-          ess.textContent = b.essentiels.join(' · ');
-          cardBio.append(ess);
+        if (b.anomaliesMajeures?.length) {
+          cardBio.append(mkBtn('Insérer anomalies dans CAT', 'btn-sec', () => {
+            const resumeTxt = 'Bio : ' + b.anomaliesMajeures.slice(0, 5).map((a) => `${a.label} ${a.val}`).join(' ; ');
+            insererTexteCAT(resumeTxt);
+          }));
         }
 
-        if (b.anomaliesMineures.length) {
+        if (b.anomaliesMineures?.length) {
           const min = document.createElement('div');
           min.className = 'mineur';
-          min.textContent = 'Variations mineures : ' + b.anomaliesMineures.join(' | ');
+          min.textContent = 'Mineur : ' + b.anomaliesMineures.map((a) => `${a.label} ${a.val}`).join(' | ');
           cardBio.append(min);
         }
       }
@@ -1015,6 +1338,7 @@
         return l;
       };
       box.append(
+        opt('Formater les bilans dans le cadre', 'formatterBilanAuto'),
         opt('Ouvrir le dernier bilan auto', 'ouvrirBilanAuto'),
         opt('Hospitalisation NON auto', 'hospitNonAuto'),
         mkBtn('Basculer sur Copilote Consult', 'btn-sec', () => {
@@ -1036,7 +1360,7 @@
     const tete = document.createElement('div');
     tete.className = 'tete';
     const titre = document.createElement('span');
-    titre.textContent = 'Régulation · v2.0';
+    titre.textContent = 'Régulation · v2.1';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -1096,6 +1420,10 @@
 
   function verifierPresence() {
     majFileR();
+    // Formate automatiquement tout bilan APICRYPT ouvert dans le cadre Somelog (en régulation comme en consult)
+    const bilanPage = analyserBilanDansPage();
+    appliquerVueLisibleDansCadre(bilanPage);
+
     const actif = estFicheRegulation();
     const ui = document.getElementById('copilote-regul');
 
