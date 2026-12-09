@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Impression directe Mac (pages impaires)
 // @namespace    saisie-rapide
-// @version      1.1
-// @description  Bouton imprimer + molette (imprimante, pages impaires). Les PDF ouverts sur ALP et Stellair partent directement à l'imprimante choisie.
+// @version      1.2
+// @description  Bouton imprimer + bascule Auto ON/OFF temporaire + molette. Imprime directement les ordonnances (blob:), mais ouvre normalement à l'écran les bilans/PJ PDF (.pdf) pour les lire.
 // @match        https://somenor.net/sos77/ALP/*
 // @match        https://fse.stellair.fr/*
 // @grant        GM_xmlhttpRequest
@@ -66,10 +66,35 @@
   }
 
   // ---------- interception des PDF ouverts par la page ----------
+  const CLE_BYPASS_PRINT = 'copilote-v2-bypass-print-until';
+  let autoPrintActif = lire('autoPrintActif', true);
+
   const estPdf = (url) =>
     typeof url === 'string' && (url.startsWith('blob:') || /\.pdf([?#].*)?$/i.test(url));
 
-  async function traiter(url) {
+  // Un bilan / pièce jointe nommé (ex. BATTOY_Yazid.pdf) ou un clic demandé en lecture seule ne doit JAMAIS partir à l'imprimante auto
+  function doitAfficherSansImprimer(url, lienEl = null) {
+    if (!autoPrintActif) return true;
+    try {
+      const until = Number(sessionStorage.getItem(CLE_BYPASS_PRINT) || 0);
+      if (until > Date.now()) return true;
+    } catch { /* rien */ }
+    const u = String(url || '');
+    // Les bilans/PJ dans l'épingle Somelog sont des fichiers .pdf nommés (alors que les ordonnances Somelog sont des blob:)
+    if (/\.pdf([?#].*)?$/i.test(u) && !u.startsWith('blob:')) return true;
+    if (lienEl) {
+      const txt = (lienEl.textContent || '').trim();
+      if (/\.pdf\b/i.test(txt)) return true;
+    }
+    return false;
+  }
+
+  async function traiter(url, lienEl = null) {
+    if (doitAfficherSansImprimer(url, lienEl)) {
+      // Mémorise quand même le PDF pour pouvoir cliquer « 🖨 Imprimer » si besoin, mais ouvre à l'écran
+      fetch(url).then((r) => r.blob()).then((b) => { if (b.type === 'application/pdf') dernierPdf = b; }).catch(() => {});
+      return ouvrirOriginal(url, '_blank');
+    }
     try {
       const fichier = await (await fetch(url)).blob();
       if (fichier.type !== 'application/pdf') return ouvrirOriginal(url, '_blank');
@@ -91,14 +116,15 @@
 
   const clicOriginal = W.HTMLAnchorElement.prototype.click;
   W.HTMLAnchorElement.prototype.click = function () {
-    if (estPdf(this.href) && this.target === '_blank') return traiter(this.href);
+    if (estPdf(this.href) && this.target === '_blank') return traiter(this.href, this);
     return clicOriginal.call(this);
   };
   document.addEventListener('click', (e) => {
     const lien = e.target.closest && e.target.closest('a[target="_blank"]');
     if (!lien || !estPdf(lien.href)) return;
+    if (doitAfficherSansImprimer(lien.href, lien)) return; // laisse le navigateur ouvrir le PDF normalement !
     e.preventDefault();
-    traiter(lien.href);
+    traiter(lien.href, lien);
   }, true);
 
   // ---------- interface : bouton + molette ----------
@@ -183,7 +209,23 @@
       b.textContent = texte; b.title = titre; b.onclick = action;
       return b;
     };
+    const bAuto = bouton('', 'Activer / suspendre temporairement l’impression directe des PDF', () => {
+      autoPrintActif = !autoPrintActif;
+      ecrire('autoPrintActif', autoPrintActif);
+      majBtnAuto();
+      notifier(autoPrintActif ? 'Impression auto : ACTIVE' : 'Impression auto : PAUSE (lecture PDF)');
+    });
+    const majBtnAuto = () => {
+      bAuto.textContent = autoPrintActif ? 'Auto ON' : 'Auto OFF';
+      bAuto.style.background = autoPrintActif ? '#e8f6ee' : '#fef2f2';
+      bAuto.style.color = autoPrintActif ? '#1a6d3c' : '#991b1b';
+      bAuto.style.borderColor = autoPrintActif ? '#2e9678' : '#fca5a5';
+      bAuto.style.fontWeight = '600';
+    };
+    majBtnAuto();
+
     rangee.append(
+      bAuto,
       bouton('🖨 Imprimer', 'Réimprimer le dernier PDF', async () => {
         if (!dernierPdf) return notifier("Aucun PDF ouvert depuis le chargement de la page", true);
         try { await imprimer(dernierPdf); } catch (e) { notifier(e.message, true); }

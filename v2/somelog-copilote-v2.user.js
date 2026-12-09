@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.21
+// @version      2.22
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1857,6 +1857,15 @@
     return { label, val: valPropre, norme, ant, anormal, mineur, brut: l };
   }
 
+  function armerBypassImpressionPdf(dureeMs = 9000) {
+    try { sessionStorage.setItem('copilote-v2-bypass-print-until', String(Date.now() + dureeMs)); } catch { /* rien */ }
+  }
+  function ouvrirPdfSansImpression(lienPdf) {
+    if (!lienPdf) return;
+    armerBypassImpressionPdf(9000);
+    cliquable(lienPdf).click();
+  }
+
   function analyserBilanDansPage() {
     const lienPdf = trouverLienPdfBilan();
     const pdfNom = lienPdf ? propre(lienPdf.textContent) || 'Bilan.pdf' : '';
@@ -1879,14 +1888,19 @@
     const anomaliesMineures = [];
     const essentielsMap = new Map();
     const vusAnom = new Set();
+    const lignesPropres = [];
+    let nbMesures = 0;
 
     for (const l of lignes) {
       if (!l || l.length < 2) continue;
       if (RE_LIGNE_BRUIT_ADMIN.test(l)) continue;
       if (/^Dossier n°|^[EÉ]dit[eé] le|^pr[eé]lev[eé] le/i.test(l)) continue;
       if (/^\d{10,}$|^\d{2}\/\d{2}\/\d{4}$/.test(l)) continue;
-      if (/^(?:46|17)\s+(?:BD|RUE)|^\d+\s+(?:RUE|BD|AVENUE|BOULEVARD)\b/i.test(l)) continue;
+      if (/^(?:46|17)\s+(?:BD|RUE)|^\d+[A-Z]?\s+(?:RUE|BD|AVENUE|BOULEVARD|RTE|ROUTE)\b/i.test(l)) continue;
       if (/^(?:ATCD|EXAM|CAT|Pharmacie|Vidal API|Hospitalisation|Rappeler le patient|Note perso|Courrier|Revoir|Bio|Imagerie)$/i.test(l)) continue;
+      if (/\.pdf$/i.test(l)) continue;
+
+      lignesPropres.push(l);
 
       if (RE_TITRE_SECTION.test(l)) {
         pushSec();
@@ -1897,6 +1911,7 @@
 
       const mesure = parserLigneMesure(l);
       if (mesure) {
+        nbMesures++;
         secCourante.lignes.push({ kind: 'mesure', ...mesure });
         if (mesure.anormal) {
           const k = simple(mesure.label).slice(0, 40);
@@ -1912,10 +1927,10 @@
             break;
           }
         }
-      } else if (l.length >= 4 && l.length <= 180) {
+      } else if (l.length >= 4 && l.length <= 220) {
         const estAtbS = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bS\b/i.test(l);
         const estAtbR = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bR\b/i.test(l);
-        if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire/i.test(l)) {
+        if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire|anormal|r[eé]sultat|analyse|examen/i.test(l)) {
           secCourante.lignes.push({ kind: 'texte', texte: l, estAtbS, estAtbR });
         }
       }
@@ -1948,12 +1963,14 @@
       conteneur,
       datePrelev,
       estEcbu,
+      nbMesures,
+      lignesPropres: lignesPropres.slice(0, 120),
       essentiels,
       anomaliesMajeures: anomaliesMajeures.slice(0, 12),
       anomaliesMineures: anomaliesMineures.slice(0, 6),
       sections,
       ecbu,
-      sig: `${datePrelev}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${sections.length}`,
+      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}`,
     };
   }
 
@@ -2019,6 +2036,24 @@
       }
       wrap.append(box);
     }
+    // Filet de sécurité : si aucune mesure tabulaire n'a été extraite (ex. CR libre / texte / PDF), affiche toujours le texte nettoyé !
+    if (!b.sections.length && !b.essentiels.length) {
+      const box = document.createElement('div');
+      box.className = 'cp-bio-sec';
+      box.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h', textContent: 'Compte-rendu (texte)' }));
+      const body = document.createElement('div');
+      body.style.cssText = 'padding:8px 10px;font-size:12px;display:flex;flex-direction:column;gap:4px';
+      const lignes = b.lignesPropres?.length ? b.lignesPropres : ['Ce document est principalement dans la pièce jointe PDF (clique sur PDF pour l’ouvrir).'];
+      for (const l of lignes) {
+        const p = document.createElement('div');
+        const estFlag = /\*|anormal|positif|élev[eé]|diminu[eé]|rejet|critique/i.test(l);
+        p.style.cssText = estFlag ? 'color:#b91c1c;font-weight:700;background:#fef2f2;padding:2px 5px;border-radius:4px' : 'color:#1e293b';
+        p.textContent = l;
+        body.append(p);
+      }
+      box.append(body);
+      wrap.append(box);
+    }
     return wrap;
   }
 
@@ -2061,6 +2096,7 @@
 
   function appliquerVueLisibleDansCadre(b) {
     const existant = document.getElementById('copilote-bilan-inline');
+    // Ne masque le texte original Somelog QUE si on a vraiment des mesures structurées (nbMesures > 0)
     if (!b || b.pdfSeul || !b.conteneur || !b.conteneur.isConnected || !lireCfg().formatterBilanAuto) {
       if (existant) existant.remove();
       for (const raw of document.querySelectorAll('[data-cp-bilan-raw="1"]')) {
@@ -2071,9 +2107,11 @@
     }
     const rawEl = b.conteneur;
     rawEl.dataset.cpBilanRaw = '1';
-    const sigNow = `${b.sig}|${regulEtat.texteBrut ? 1 : 0}`;
+    const aMesures = b.nbMesures > 0;
+    const masquerBrut = aMesures && !regulEtat.texteBrut;
+    const sigNow = `${b.sig}|${masquerBrut ? 1 : 0}`;
     if (existant && existant.dataset.sig === sigNow) {
-      rawEl.style.display = regulEtat.texteBrut ? '' : 'none';
+      rawEl.style.display = masquerBrut ? 'none' : '';
       return;
     }
     existant?.remove();
@@ -2081,13 +2119,13 @@
     const card = document.createElement('div');
     card.id = 'copilote-bilan-inline';
     card.dataset.sig = sigNow;
-    card.style.cssText = 'margin:6px 4px 10px;background:#fff;border:1.5px solid #2e9678;border-radius:10px;overflow:hidden;font:12.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1d2a3a;box-shadow:0 2px 8px rgba(0,0,0,.08)';
+    card.style.cssText = 'margin:12px 4px 10px;background:#fff;border:1.5px solid #2e9678;border-radius:10px;overflow:hidden;font:12.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1d2a3a;box-shadow:0 2px 8px rgba(0,0,0,.08)';
 
     const bar = document.createElement('div');
     bar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 9px;background:#2e9678;color:#fff;font-weight:700;font-size:12px';
     const nbAnom = b.anomaliesMajeures.length;
     bar.append(Object.assign(document.createElement('span'), {
-      textContent: `${b.estEcbu ? 'ECBU' : 'Bilan'}${b.datePrelev ? ' · ' + b.datePrelev : ''}${nbAnom ? ` · ${nbAnom} hors norme(s)` : ' · RAS'}`,
+      textContent: `${b.estEcbu ? 'ECBU' : 'Bilan'}${b.datePrelev ? ' · ' + b.datePrelev : ''}${!aMesures ? ' · texte / PDF' : nbAnom ? ` · ${nbAnom} hors norme(s)` : ' · RAS'}`,
     }));
     const acts = document.createElement('span');
     acts.style.cssText = 'display:flex;gap:4px;align-items:center';
@@ -2099,18 +2137,18 @@
       btn.onclick = fn;
       return btn;
     };
-    if (b.lienPdf && b.lienPdf.isConnected) acts.append(mkTopBtn('PDF', () => cliquable(b.lienPdf).click()));
-    acts.append(
-      mkTopBtn('Agrandir', () => ouvrirModaleBilanComplet(b)),
-      mkTopBtn(regulEtat.texteBrut ? 'Vue lisible' : 'Texte brut', () => {
+    if (b.lienPdf && b.lienPdf.isConnected) acts.append(mkTopBtn('PDF', () => ouvrirPdfSansImpression(b.lienPdf)));
+    acts.append(mkTopBtn('Agrandir', () => ouvrirModaleBilanComplet(b)));
+    if (aMesures) {
+      acts.append(mkTopBtn(regulEtat.texteBrut ? 'Vue lisible' : 'Texte brut', () => {
         regulEtat.texteBrut = !regulEtat.texteBrut;
         appliquerVueLisibleDansCadre(b);
-      }),
-    );
+      }));
+    }
     bar.append(acts);
     card.append(bar);
 
-    if (!regulEtat.texteBrut) {
+    if (masquerBrut) {
       const corpsIn = document.createElement('div');
       corpsIn.style.cssText = 'padding:6px';
       corpsIn.append(construireVueBilanComplet(b));
@@ -2119,7 +2157,14 @@
     } else {
       rawEl.style.display = '';
     }
-    rawEl.parentElement?.insertBefore(card, rawEl);
+
+    // Place la carte proprement sous le lien .pdf (évite qu'elle soit cachée sous le bandeau patient gris flottant)
+    const ancrePdf = b.lienPdf && b.lienPdf.isConnected && !rawEl.contains(b.lienPdf) ? (b.lienPdf.closest('p, div, tr, center') || b.lienPdf) : null;
+    if (ancrePdf && ancrePdf.parentElement === rawEl.parentElement) {
+      ancrePdf.insertAdjacentElement('afterend', card);
+    } else {
+      rawEl.parentElement?.insertBefore(card, rawEl);
+    }
   }
 
   async function cliquerIconeFiche(index) {
@@ -2419,13 +2464,13 @@
     }
     corps.append(cardPat);
 
-    // 2. Navigation express (Dernier bilan | Dernier passage | CAT)
+    // 2. Navigation express sur les 5 onglets Somelog : Épingle (Bilans) | Médecin (Observ) | Crayon (CAT)
     const rowNav = document.createElement('div');
     rowNav.className = 'ligne-btn';
     rowNav.append(
-      creerBtn('Bilan', 'btn-ok', ouvrirDernierBilanRegul),
-      creerBtn('Dernier passage', 'btn-blue', ouvrirDernierPassageRegul),
-      creerBtn('CAT', 'btn-sec', () => allerSurCATRegul()),
+      creerBtn('Épingle (Bilans)', 'btn-ok', ouvrirDernierBilanRegul),
+      creerBtn('Observ', 'btn-blue', ouvrirDernierPassageRegul),
+      creerBtn('Crayon (CAT)', 'btn-sec', () => allerSurCATRegul()),
     );
     rowNav.lastChild.style.textAlign = 'center';
     corps.append(rowNav);
@@ -2458,7 +2503,7 @@
         bPdf.className = 'rg-tel';
         bPdf.style.cssText = 'background:#eff6ff;color:#1e40af;border-color:#bfdbfe';
         bPdf.textContent = 'PDF';
-        bPdf.onclick = () => cliquable(b.lienPdf).click();
+        bPdf.onclick = () => ouvrirPdfSansImpression(b.lienPdf);
         bioBtns.append(bPdf);
       }
       headBio.append(bioBtns);
@@ -3753,7 +3798,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.21';
+    verSpan.textContent = 'v2.22';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3800,7 +3845,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.21';
+    bulleMob.title = 'Copilote V2.22';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -3845,9 +3890,14 @@
     }, true);
   }
 
-  // 3. Suivi des clics manuels (file R/V/C, onglets, Hospit, Compta, Diag)
+  // 3. Suivi des clics manuels (liens PDF bilans, file R/V/C, onglets, Hospit, Compta, Diag)
   document.addEventListener('click', (e) => {
     if (!e.isTrusted || estCopilote(e.target)) return;
+    // Tout clic sur un lien .pdf (ex. BATTOY_Yazid.pdf dans l'épingle) arme le bypass d'Impression Mac pour lire le PDF à l'écran !
+    const lienPdfClique = e.target.closest('a, [onclick]');
+    if (lienPdfClique && /\.pdf\b/i.test((lienPdfClique.textContent || '') + ' ' + (lienPdfClique.getAttribute('href') || '') + ' ' + (lienPdfClique.getAttribute('onclick') || ''))) {
+      armerBypassImpressionPdf(9000);
+    }
     if (estSurFileR()) {
       const ligne = lignesFileR().find((x) => x.el.contains(e.target));
       if (ligne) {
@@ -3936,7 +3986,8 @@
       }
     }
 
-    const present = Boolean(commentaireVisible() || (regulEtat.mode && barre5IconesRegul()));
+    // Garde le bandeau visible sur les 5 onglets de la fiche ((i), épingle bilans, observ, identité, crayon) en Consult comme en Régul
+    const present = Boolean(commentaireVisible() || barre5IconesRegul());
     const ui = document.getElementById('copilote-pas');
     if (present && !ui) {
       etat = nouvelEtat();
