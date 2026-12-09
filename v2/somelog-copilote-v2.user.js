@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Checklist + CIM-10 + Télécommande Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.19
+// @version      2.20
 // @description  Checklist anti-oubli, dispatch dictée Mac + Android, couleur verte #2e9678, cockpit strictement manuel (jamais d'ouverture auto), reset auto au changement de dossier + bouton Reset CV, zéro résidu SumUp sur C2S/0€. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -2728,7 +2728,7 @@
     tete.className = 'tete';
     const titre = document.createElement('span');
     titre.className = 'tete-titre';
-    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.19</span>';
+    titre.innerHTML = '<span>Copilote</span><span class="tete-ver">v2.20</span>';
 
     const actions = document.createElement('span');
     actions.style.cssText = 'display:flex;gap:4px';
@@ -2762,7 +2762,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.19';
+    bulleMob.title = 'Copilote V2.20';
     bulleMob.textContent = 'FSE';
     badgeMob = document.createElement('span');
     badgeMob.className = 'badge-mob';
@@ -2871,9 +2871,12 @@
     });
   }, 2000);
 
-  // 5. Apparition automatique sur les fiches de consultation
+  // 5. Apparition automatique sur les fiches de consultation (s'efface si le module Régulation est actif sur la fiche)
+  document.addEventListener('copilote-v2-mode-regul-maj', () => verifierPresence());
+
   function verifierPresence() {
-    const present = !!commentaireVisible();
+    const regulActif = Boolean(document.getElementById('copilote-regul'));
+    const present = Boolean(commentaireVisible()) && !regulActif;
     const ui = document.getElementById('copilote-pas');
     if (present && !ui) {
       etat = nouvelEtat();
@@ -2884,6 +2887,7 @@
       ui.remove();
       racine = null;
       corps = null;
+      dernierRenduCle = '';
     } else if (present) {
       verifierChangementFiche();
     }
