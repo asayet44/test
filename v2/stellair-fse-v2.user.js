@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.21
-// @description  FSE Stellair rapide (couleur #2e9678, reset auto au changement de patient, FSE relance toujours une lecture CV après une FSE terminée ou sur nouveau dossier, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
+// @version      2.22
+// @description  FSE Stellair rapide (couleur #2e9678, mode autonome PAS off sans Somelog, ne jamais annuler une FSE en cours sur FSE/Reprendre, reset auto au changement de patient, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -122,6 +122,7 @@
     stableActesMs: 350,
     autoBeneficiaire: true,
     sumupAuto: true,
+    lienSomelog: true, // false = mode autonome sans Somelog (auto + manuel + SumUp)
     favoriAuto: '', // nom d'un favori à coter automatiquement en consult (vide = choix manuel)
   };
   const lireCfg = () => {
@@ -157,6 +158,7 @@
   }
 
   function lireInfosSomelogActives() {
+    if (lireCfg().lienSomelog === false) return { ddn: '', ik: null };
     const obj = GM_getValue(CLE_PAS_DDN_GM, null);
     if (!obj || (obj.t && Date.now() - obj.t > PAS_DDN_FRAICHE_MS)) return { ddn: '', ik: null };
     const ddn = (obj.ddn && RE_DATE.test(obj.ddn)) ? obj.ddn : '';
@@ -169,8 +171,13 @@
   let pasIkActif = lireInfosSomelogActives().ik;
   if (typeof GM_addValueChangeListener === 'function') {
     GM_addValueChangeListener(CLE_PAS_DDN_GM, (_n, _a, nouveau) => {
-      pasDdnActive = (nouveau && RE_DATE.test(nouveau.ddn || '')) ? nouveau.ddn : '';
-      pasIkActif = Number.isFinite(nouveau?.ik) ? nouveau.ik : null;
+      if (lireCfg().lienSomelog === false) {
+        pasDdnActive = '';
+        pasIkActif = null;
+      } else {
+        pasDdnActive = (nouveau && RE_DATE.test(nouveau.ddn || '')) ? nouveau.ddn : '';
+        pasIkActif = Number.isFinite(nouveau?.ik) ? nouveau.ik : null;
+      }
       dessiner(); // republie aussi l'état live -> réveille la pastille 🟢 côté Somelog !
     });
   }
@@ -1769,7 +1776,17 @@
   async function selectionnerBeneficiaireParDdn(ddnCible, manuel = false) {
     const benefs = lignesBeneficiaires();
     if (!benefs.length) return { ok: false, raison: 'Liste des bénéficiaires non affichée' };
-    if (!ddnCible) return { ok: false, raison: 'Aucune DDN reçue de Somelog : clique le bon patient' };
+    if (!ddnCible) {
+      // Mode autonome sans Somelog : s'il n'y a qu'un seul bénéficiaire sur la CV, on le choisit automatiquement !
+      if (benefs.length === 1) {
+        ddnActuelle = benefs[0].ddn || '';
+        if (benefs[0].nom) nomActuel = benefs[0].nom;
+        noter({ ddn: ddnActuelle, identite: nomActuel });
+        await cliquerBeneficiaire(benefs[0], manuel);
+        return { ok: true, ddn: ddnActuelle, nom: nomActuel };
+      }
+      return { ok: false, raison: 'Plusieurs bénéficiaires : clique le bon patient puis Reprendre FSE' };
+    }
     const matches = benefs.filter((b) => b.ddn === ddnCible);
     if (matches.length === 1) {
       ddnActuelle = matches[0].ddn;
@@ -1834,8 +1851,8 @@
       action: async () => {
         const id = lireIdentitePatient();
         const ddnPas = lireDdnSomelogActive();
-        if (id.ddn && ddnPas && id.ddn !== ddnPas) {
-          stop(`Patient Stellair (${id.ddn}) ≠ Somelog (${ddnPas}) : insère la nouvelle carte puis FSE`);
+        if (lireCfg().lienSomelog !== false && !flux?.ignorerSomelog && id.ddn && ddnPas && id.ddn !== ddnPas) {
+          stop(`Patient Stellair (${id.ddn}) ≠ Somelog (${ddnPas}) : insère la nouvelle carte ou clique PAS off`);
         }
         if (id.ddn) {
           ddnActuelle = id.ddn;
@@ -2127,10 +2144,11 @@
     montrerMiroir(propreMsg);
     afficher(`En pause : ${propreMsg}`);
   }
-  function reprendre() {
-    if (!flux) return demarrer(false, false);
+  function reprendre(ignorerSomelog = true) {
+    if (!flux) return demarrer(true, false, false);
     flux.pause = false;
     flux.manuel = false;
+    if (ignorerSomelog) flux.ignorerSomelog = true;
     flux.debut = Date.now();
     activite = Date.now();
     miroir = false;
@@ -2141,23 +2159,28 @@
   }
 
   // Bouton FSE unique et intelligent :
-  // - Si une FSE précédente est terminée OU si un nouveau patient Somelog est ouvert -> reset complet + lecture Carte Vitale !
-  // - Si la FSE du MÊME patient est en pause / bloquée sur une étape en cours -> reprend pile depuis cette page !
+  // - Ne JAMAIS annuler/réinitialiser une FSE déjà ouverte en cours (prise en charge, actes, mutuelle, récap, sécu) ou en pause !
+  // - Si une FSE précédente est terminée OU si un nouveau patient Somelog est ouvert hors FSE en cours -> reset propre + lecture CV.
+  // - En mode autonome (PAS off) ou si Somelog est absent -> fonctionne en auto et en manuel sans jamais bloquer sur Somelog.
   function demarrer(ici = false, manuel = false, forcerNouvelle = false) {
-    pasDdnActive = lireDdnSomelogActive();
+    const lieSomelog = lireCfg().lienSomelog !== false;
+    pasDdnActive = lieSomelog ? lireDdnSomelogActive() : '';
     const idDom = lireIdentitePatient();
     const ddnSurPage = idDom.ddn || ddnActuelle || resume.ddn || '';
-    const autrePatientSomelog = Boolean(pasDdnActive && (
+    const dansFseEnCours = estDansEtapeFSE();
+    const fseDejaFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && ddnSurPage === ddnTerminee));
+    const autrePatientSomelog = Boolean(lieSomelog && pasDdnActive && !dansFseEnCours && (
       (ddnSurPage && ddnSurPage !== pasDdnActive)
       || (ddnTerminee && ddnTerminee !== pasDdnActive)
     ));
-    const fseDejaFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && ddnSurPage === ddnTerminee));
 
-    if (!manuel && !forcerNouvelle && !autrePatientSomelog && !fseDejaFinie && flux && flux.pause) {
-      return reprendre();
+    // Si une FSE est en pause (non terminée), Reprendre/FSE reprend toujours sans jamais l'annuler
+    if (!manuel && !forcerNouvelle && !fseDejaFinie && flux && flux.pause) {
+      return reprendre(true);
     }
 
-    const doitNouvelleFse = !manuel && (forcerNouvelle || fseDejaFinie || autrePatientSomelog);
+    // Ne lance une nouvelle FSE (reset + CV) que si demandé explicitement, ou FSE précédente finie, ou discordance hors FSE en cours
+    const doitNouvelleFse = !manuel && !dansFseEnCours && (forcerNouvelle || fseDejaFinie || (autrePatientSomelog && !ici));
 
     if (doitNouvelleFse) {
       ddnTerminee = '';
@@ -2165,7 +2188,6 @@
       flux = { debut: Date.now(), faits: [], manuel: false };
       activite = Date.now();
       sauver();
-      // Si "Lire la carte Vitale" n'est pas directement visible sur l'écran courant, tente le retour accueil / dossier
       if (!trouverBoutonLireCV() && !lignesBeneficiaires().length) {
         const bAcc = trouverBoutonRetourAccueil();
         if (bAcc) cliquer(bAcc, true);
@@ -2175,13 +2197,14 @@
     }
 
     const idxCourant = ETAPES.findIndex((e) => e.detecte());
-    const surEtapeInterne = !manuel && idxCourant >= 1;
+    const surEtapeInterne = !manuel && (dansFseEnCours || idxCourant >= 1);
     const surPageInterne = !manuel && (ici || surEtapeInterne);
 
     flux = {
       debut: Date.now(),
-      faits: manuel ? [...TOUTES_SAUF_FIN] : (surEtapeInterne ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
+      faits: manuel ? [...TOUTES_SAUF_FIN] : (idxCourant >= 1 ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
       manuel,
+      ignorerSomelog: Boolean(!lieSomelog || dansFseEnCours || ici),
     };
     const mNow = lireMotifs();
     if (mNow || !surPageInterne) motifActuel = mNow;
@@ -2459,7 +2482,7 @@
     } else {
       Object.assign(panneau.style, {
         position: 'fixed', right: '10px', bottom: '108px', top: 'auto', zIndex: 99999,
-        width: '228px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '0',
+        width: '264px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '0',
         padding: '0', background: '#fff', border: '2px solid #2e9678', borderRadius: '11px',
         boxShadow: '0 6px 20px rgba(0,0,0,.18)', font: '12.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
         maxHeight: '72vh', overflow: 'hidden', alignItems: 'stretch', justifyContent: 'flex-start',
@@ -2497,11 +2520,12 @@
 
     const st = (fond, texte = '#fff', plus = '') => `padding:7px 9px;border:0;border-radius:7px;background:${fond};color:${texte};font-weight:600;font-size:12px;cursor:pointer;${plus}`;
     const apiActive = lireCfg().sumupAuto !== false;
+    const lieSomelog = lireCfg().lienSomelog !== false;
     const suConnecte = sumupConnecte();
 
-    // En-tête vert #2e9678 compact : titre + petits boutons SumUp ON/OFF, Clavier, Config, –
+    // En-tête vert #2e9678 compact : titre + petits boutons PAS, SumUp, Clavier, Reset, ⚙, –
     const entete = document.createElement('div');
-    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px;padding:6px 8px;background:#2e9678;color:#fff;font-weight:700;font-size:12px;user-select:none';
+    entete.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:3px;padding:6px 7px;background:#2e9678;color:#fff;font-weight:700;font-size:12px;user-select:none';
     const titreEnt = document.createElement('span');
     titreEnt.textContent = 'FSE';
     titreEnt.title = `Stellair v${VERSION}`;
@@ -2510,11 +2534,31 @@
 
     const cmds = document.createElement('span');
     cmds.style.cssText = 'display:flex;gap:3px;align-items:center';
+    const bPas = bouton(
+      lieSomelog ? 'PAS' : 'PAS off',
+      lieSomelog
+        ? 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.24);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:700;padding:2px 4px'
+        : 'border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.22);color:#fef08a;border-radius:5px;cursor:pointer;font-size:10px;font-weight:700;padding:2px 4px',
+      () => {
+        const c = lireCfg();
+        const nv = !lieSomelog;
+        ecrireCfg({ ...c, lienSomelog: nv });
+        pasDdnActive = nv ? lireDdnSomelogActive() : '';
+        if (!nv && bloqueeRaison && /Somelog|DDN/i.test(bloqueeRaison)) {
+          bloqueeRaison = '';
+          miroir = false;
+        }
+        afficher(nv ? 'Lien Somelog réactivé' : 'Mode autonome (sans Somelog)');
+      },
+    );
+    bPas.title = lieSomelog ? 'Lié à Somelog (cliquer pour passer en mode autonome sans Somelog)' : 'Mode autonome sans Somelog (cliquer pour réactiver le lien Somelog)';
+    cmds.append(bPas);
+
     const bSu = bouton(
       apiActive ? 'SumUp' : 'SumUp off',
       apiActive
-        ? 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.24);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:700;padding:2px 5px'
-        : 'border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.15);color:rgba(255,255,255,.78);border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 5px',
+        ? 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.24);color:#fff;border-radius:5px;cursor:pointer;font-size:10px;font-weight:700;padding:2px 4px'
+        : 'border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.15);color:rgba(255,255,255,.78);border-radius:5px;cursor:pointer;font-size:10px;font-weight:600;padding:2px 4px',
       () => { const c = lireCfg(); ecrireCfg({ ...c, sumupAuto: !apiActive }); dessiner(); },
     );
     bSu.title = apiActive ? 'API SumUp active (cliquer pour couper)' : 'API SumUp coupée (cliquer pour activer)';
@@ -2549,18 +2593,38 @@
     const ddnAffichee = resume.ddn || ddnActuelle;
     const nomAffiche = resume.identite || nomActuel;
     if (ddnAffichee || nomAffiche) {
-      const concorde = pasDdnActive && ddnAffichee ? pasDdnActive === ddnAffichee : null;
+      const concorde = lieSomelog && pasDdnActive && ddnAffichee ? pasDdnActive === ddnAffichee : null;
       const boxId = document.createElement('div');
       boxId.style.cssText = `font-size:11px;padding:5px 7px;border-radius:7px;white-space:pre-line;font-weight:600;${
         concorde === false
           ? 'background:#fdeaea;color:#9c1c1c;border:1px solid #f5b5b5'
           : 'background:#e8f6ee;color:#1a6d3c;border:1px solid #9dd9b6'
       }`;
-      boxId.textContent = [
+      const txtId = document.createElement('div');
+      txtId.textContent = [
         `${nomAffiche || 'Patient'}${ddnAffichee ? ' (' + ddnAffichee + ')' : ''}`,
-        concorde === true ? 'Concordant Somelog' : concorde === false ? `Somelog : ${pasDdnActive}` : '',
+        !lieSomelog ? 'Mode autonome (sans Somelog)' : concorde === true ? 'Concordant Somelog' : concorde === false ? `Somelog : ${pasDdnActive}` : '',
       ].filter(Boolean).join('\n');
+      boxId.append(txtId);
+      if (concorde === false) {
+        boxId.append(bouton(
+          'Continuer sans Somelog',
+          'margin-top:4px;width:100%;padding:3px 6px;border:1px solid #f5b5b5;border-radius:5px;background:#fff;color:#9c1c1c;font-size:10.5px;font-weight:600;cursor:pointer',
+          () => {
+            ecrireCfg({ ...lireCfg(), lienSomelog: false });
+            pasDdnActive = '';
+            if (bloqueeRaison && /Somelog|DDN/i.test(bloqueeRaison)) { bloqueeRaison = ''; miroir = false; }
+            if (flux?.pause) reprendre(true);
+            else afficher('Mode autonome (sans Somelog)');
+          },
+        ));
+      }
       body.append(boxId);
+    } else if (!lieSomelog) {
+      const badge = document.createElement('div');
+      badge.textContent = 'Mode autonome (sans Somelog)';
+      badge.style.cssText = 'font-size:10.5px;padding:3px 6px;border-radius:6px;background:#f1f5f9;color:#475569;text-align:center;font-weight:600';
+      body.append(badge);
     } else if (pasDdnActive) {
       const badge = document.createElement('div');
       badge.textContent = `Cible PAS : ${pasDdnActive}`;
@@ -2641,7 +2705,7 @@
       const bFse = bouton(
         flux?.pause ? 'Reprendre FSE' : 'FSE',
         st('#2e9678', '#fff', 'flex:2;padding:9px 8px;font-size:13px;font-weight:700'),
-        () => demarrer(false, false),
+        () => (flux?.pause ? reprendre(true) : demarrer(estDansEtapeFSE(), false)),
       );
       const bMan = bouton(
         flux?.pause ? 'Stop' : 'Manuel',
