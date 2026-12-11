@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Somelog & Stellair — Sonde Diagnostic
 // @namespace    copilote-somelog-v2
-// @version      2.0
-// @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) pour Somelog Copilote V2 + Stellair V2 : capte blocages Stellair, alertes compta/DDN/diagnostics, incidents SumUp, bilans non parsés, lenteurs et erreurs JS. Export JSON prêt à analyser.
+// @version      2.1
+// @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) + chrono de consultation par phase (Examen, Ordo, Dictée, FSE, Validation) pour Somelog Copilote V2 + Stellair V2. Export JSON prêt à analyser.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
 // @grant        GM_getValue
@@ -15,14 +15,30 @@
 (function () {
   'use strict';
 
-  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.0';
+  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.1';
   const SITE = /stellair/i.test(location.hostname) ? 'stellair' : 'somelog';
   const CLE_JOURNAL = 'sonde-v2-journal';
   const CLE_SESSION = 'sonde-v2-session';
+  const CLE_CHRONO_SS = 'sonde-v2-chrono';
+  const CLE_CHRONO_PLIE = 'sonde-v2-chrono-plie';
   const GARDE_JOURS = 14;
   const MAX_EVENTS = 8000;
   const SEUIL_LENTEUR_STELLAIR_S = 15;
   const SEUIL_OVERLAY_ASP_MS = 8000;
+
+  const PHASES_DEF = [
+    { id: 'exam', label: 'Examen', titre: 'Interrogatoire & examen clinique' },
+    { id: 'ordo', label: 'Ordo', titre: 'Prescription (Vidal / ordonnance)' },
+    { id: 'dictee', label: 'Dictée', titre: 'Dictée / saisie CR & diagnostics' },
+    { id: 'fse', label: 'FSE', titre: 'Stellair / paiement / compta' },
+    { id: 'valid', label: 'Valid.', titre: 'Clôture & validation fiche' },
+  ];
+  const fmtMMSS = (ms) => {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  };
 
   const propre = (t) => (t || '').replace(/\s+/g, ' ').trim();
   const present = (re) => re.test(document.body?.innerText || '');
@@ -183,7 +199,123 @@
     saisieLen0: 0,
     saisieTimer: null,
     longueurs: new WeakMap(),
+    stEnCoursPrec: false,
   };
+
+  /* =========================================================================
+     CHRONO DE CONSULTATION PAR PHASE (SOMELOG UNIQUEMENT, PERSISTÉ EN SESSION)
+     ========================================================================= */
+  const chrono = {
+    actif: false,
+    fige: false,
+    hash: '',
+    mode: 'consult',
+    debut: 0,
+    phase: 'exam',
+    phaseDepuis: 0,
+    cumul: { exam: 0, ordo: 0, dictee: 0, fse: 0, valid: 0 },
+    aDicte: false,
+    aOrdo: false,
+    aFse: false,
+    dernierInputAt: 0,
+  };
+
+  function sauverChronoSession() {
+    if (SITE !== 'somelog') return;
+    try {
+      sessionStorage.setItem(CLE_CHRONO_SS, JSON.stringify({
+        hash: chrono.hash,
+        mode: chrono.mode,
+        debut: chrono.debut,
+        phase: chrono.phase,
+        phaseDepuis: chrono.phaseDepuis,
+        cumul: chrono.cumul,
+        aDicte: chrono.aDicte,
+        aOrdo: chrono.aOrdo,
+        aFse: chrono.aFse,
+        fige: chrono.fige,
+      }));
+    } catch { /* rien */ }
+  }
+
+  function lireChronoSession() {
+    try { return JSON.parse(sessionStorage.getItem(CLE_CHRONO_SS) || 'null'); } catch { return null; }
+  }
+
+  function snapshotPhasesMs(now = Date.now()) {
+    const res = { ...chrono.cumul };
+    if (chrono.actif && !chrono.fige && chrono.phaseDepuis && res[chrono.phase] !== undefined) {
+      res[chrono.phase] += Math.max(0, now - chrono.phaseDepuis);
+    }
+    return res;
+  }
+
+  function snapshotPhasesS(now = Date.now()) {
+    const ms = snapshotPhasesMs(now);
+    return Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v / 1000)]));
+  }
+
+  function demarrerChronoFiche(hash, mode, restaurer = false) {
+    const now = Date.now();
+    const sauve = restaurer ? lireChronoSession() : null;
+    if (sauve && sauve.hash === hash && sauve.debut && now - sauve.debut < 90 * 60000) {
+      chrono.actif = true;
+      chrono.fige = Boolean(sauve.fige);
+      chrono.hash = hash;
+      chrono.mode = mode || sauve.mode || 'consult';
+      chrono.debut = sauve.debut;
+      chrono.phase = sauve.phase || 'exam';
+      chrono.phaseDepuis = sauve.phaseDepuis || now;
+      chrono.cumul = { exam: 0, ordo: 0, dictee: 0, fse: 0, valid: 0, ...(sauve.cumul || {}) };
+      chrono.aDicte = Boolean(sauve.aDicte);
+      chrono.aOrdo = Boolean(sauve.aOrdo);
+      chrono.aFse = Boolean(sauve.aFse);
+    } else {
+      chrono.actif = true;
+      chrono.fige = false;
+      chrono.hash = hash;
+      chrono.mode = mode || 'consult';
+      chrono.debut = now;
+      chrono.phase = 'exam';
+      chrono.phaseDepuis = now;
+      chrono.cumul = { exam: 0, ordo: 0, dictee: 0, fse: 0, valid: 0 };
+      chrono.aDicte = false;
+      chrono.aOrdo = false;
+      chrono.aFse = false;
+      chrono.dernierInputAt = 0;
+    }
+    sauverChronoSession();
+    majChronoUI();
+  }
+
+  function changerPhase(nouvellePhase) {
+    if (!chrono.actif || chrono.fige) return;
+    if (!PHASES_DEF.some((p) => p.id === nouvellePhase)) return;
+    if (nouvellePhase === 'dictee') chrono.aDicte = true;
+    if (nouvellePhase === 'ordo') chrono.aOrdo = true;
+    if (nouvellePhase === 'fse') chrono.aFse = true;
+    if (chrono.phase === nouvellePhase) return;
+    const now = Date.now();
+    if (chrono.phaseDepuis && chrono.cumul[chrono.phase] !== undefined) {
+      chrono.cumul[chrono.phase] += Math.max(0, now - chrono.phaseDepuis);
+    }
+    chrono.phase = nouvellePhase;
+    chrono.phaseDepuis = now;
+    sauverChronoSession();
+    majChronoUI();
+  }
+
+  function figerChrono() {
+    if (!chrono.actif || chrono.fige) return;
+    const now = Date.now();
+    if (chrono.phaseDepuis && chrono.cumul[chrono.phase] !== undefined) {
+      chrono.cumul[chrono.phase] += Math.max(0, now - chrono.phaseDepuis);
+    }
+    chrono.phaseDepuis = now;
+    chrono.fige = true;
+    sauverChronoSession();
+    majChronoUI();
+  }
 
   function lireEtatPontStellair() {
     try { return JSON.parse(localStorage.getItem('copilote-v2-etat') || 'null'); } catch { return null; }
@@ -195,6 +327,15 @@
   function surveillerPontStellairDepuisSomelog() {
     const st = lireEtatPontStellair();
     if (st && st.vivantAt && Date.now() - st.vivantAt < 30000) {
+      // Phase chrono FSE automatique quand Stellair tourne (et retour auto quand il termine)
+      const stActif = Boolean(st.enCours || st.bloque || st.sumup?.statut === 'attente');
+      if (stActif && !suiviPas.stEnCoursPrec) {
+        changerPhase('fse');
+      } else if (!stActif && suiviPas.stEnCoursPrec && chrono.phase === 'fse') {
+        changerPhase(chrono.aDicte ? 'valid' : 'exam');
+      }
+      suiviPas.stEnCoursPrec = stActif;
+
       // 1. Blocages Stellair déclarés par Stellair V2
       if (st.bloque && st.raisonBlocage) {
         const sig = `${st.etape || ''}|${st.raisonBlocage}`;
@@ -247,6 +388,8 @@
     if (fse && fseTs && fseTs !== suiviPas.fseVu) {
       suiviPas.fseVu = fseTs;
       const codes = Array.isArray(fse.actes) ? fse.actes.map((a) => a.code).filter(Boolean) : [];
+      chrono.aFse = true;
+      if (fse.validee && chrono.phase === 'fse') changerPhase(chrono.aDicte ? 'valid' : 'exam');
       noter('stellair', 'fse_recue', `${codes.join('+') || 'sans_acte'} (${fse.motif || fse.mode || 'standard'})`, {
         total: fse.total,
         patient: fse.patient,
@@ -262,11 +405,13 @@
     if (estSurFicheSomelog()) {
       const hash = trouverEmpreintePatientSomelog();
       if (hash && hash !== suiviPas.hashCourant) {
-        // Clôture compteurs de la fiche précédente si existante
-        if (suiviPas.hashCourant && (suiviPas.clics > 0 || suiviPas.onglets > 0)) {
+        // Clôture compteurs + phases de la fiche précédente si existante
+        if (suiviPas.hashCourant && (suiviPas.clics > 0 || suiviPas.onglets > 0 || chrono.actif)) {
+          const phasesS = chrono.actif ? snapshotPhasesS() : null;
           noter('cycle', 'fin_fiche', `clics=${suiviPas.clics}, onglets=${suiviPas.onglets}`, {
             clics: suiviPas.clics,
             onglets: suiviPas.onglets,
+            phasesS,
           });
         }
         suiviPas.hashCourant = hash;
@@ -283,20 +428,42 @@
           suiviPas.alerteDomSig = '';
           suiviPas.cimManquantsSig = '';
           suiviPas.bilanSig = '';
+          demarrerChronoFiche(hash, mode, false);
           noter('cycle', 'fiche_ouverte', mode);
-        } else if (sess.mode !== mode) {
-          GM_setValue(CLE_SESSION, { ...sess, mode, t: Date.now() });
+        } else {
+          if (sess.mode !== mode) GM_setValue(CLE_SESSION, { ...sess, mode, t: Date.now() });
+          demarrerChronoFiche(hash, mode, true);
         }
+      } else if (hash && chrono.actif) {
+        chrono.mode = mode;
       }
+    } else if (chrono.actif && !chrono.fige) {
+      // Retour à la file d'attente : fige et masque le chrono
+      figerChrono();
+      chrono.actif = false;
+      majChronoUI();
     }
 
     // Confirmation Somelog « Terminer la fiche ? »
-    if (present(/Terminer la fiche \?/)) noterUneFois('cycle', 'validation_demandee', 'popup_somelog');
+    if (present(/Terminer la fiche \?/)) {
+      changerPhase('valid');
+      noterUneFois('cycle', 'validation_demandee', 'popup_somelog', { phasesS: snapshotPhasesS() });
+    }
 
     // Médicaments ajoutés (compte anonyme)
     const meds = [...document.querySelectorAll('td, span, div')].filter((e) => !estDansSonde(e) && e.children.length === 0 && propre(e.textContent) === 'Matin').length;
-    if (meds > suiviPas.meds) noter('cycle', 'medicament_ajoute', String(meds));
+    if (meds > suiviPas.meds) {
+      changerPhase('ordo');
+      noter('cycle', 'medicament_ajoute', String(meds));
+    }
     suiviPas.meds = meds;
+
+    // Si dictée terminée depuis > 12s et que FSE ou ordo déjà faite, passe naturellement en Validation
+    if (chrono.actif && !chrono.fige && chrono.phase === 'dictee' && chrono.dernierInputAt && Date.now() - chrono.dernierInputAt > 12000) {
+      const actif = document.activeElement;
+      const dansTextarea = actif instanceof HTMLTextAreaElement && (actif.placeholder || '').startsWith('Commentaire');
+      if (!dansTextarea && (chrono.aFse || chrono.aOrdo)) changerPhase('valid');
+    }
 
     // Alertes et blocages affichés par Somelog Copilote V2 (#copilote-pas)
     const cp = document.getElementById('copilote-pas');
@@ -374,30 +541,67 @@
         noter('cycle', 'onglet', t);
       }
 
+      // Détection de phase chrono sur clic
+      if (e.target.closest?.('#copilote-presc, #sr-presc, [id*="presc"]')) {
+        changerPhase('ordo');
+      } else if (/^Rechercher$/i.test(t) || e.target.closest?.('select')?.options?.[0]?.text?.includes('Spécialité')) {
+        changerPhase('ordo');
+      } else if (e.target.closest?.('.cssModePaiement') || /^Stellair$/i.test(t)) {
+        changerPhase('fse');
+      } else if (/^(?:NON|OUI)$/.test(t) && /Hospitalisation/i.test(e.target.closest?.('table, div')?.textContent || '')) {
+        changerPhase('valid');
+      } else if (e.target.closest?.('.cssDiagBouton, [onclick*="Diag"], [onclick*="diag"]')) {
+        changerPhase('dictee');
+      }
+
       // Boutons du panneau Copilote V2
       const btnCp = e.target.closest?.('#copilote-pas button');
       if (btnCp) {
         const lbl = propre(btnCp.textContent);
-        if (/Valider/i.test(lbl)) noterUneFois('cycle', 'validation_demandee', 'copilote_v2');
-        else if (/D[eé]bloquer/i.test(lbl)) noter('copilote', 'clic_debloquer', 'utilisateur a cliqué Débloquer');
-        else if (/^Cockpit$/i.test(lbl)) noter('stellair', 'ouverture_cockpit', 'manuel');
-        else if (/^→\s*(ECBU|Rappel|Attente)/i.test(lbl)) noter('regul', 'remise_attente', lbl);
-        else if (/^Lancer le paiement/i.test(lbl)) noter('sumup', 'clic_lancer_paiement', anonymiser(lbl, 40));
-        else if (/^FSE$/i.test(lbl)) noter('stellair', 'clic_fse_copilote', '');
+        if (/Valider/i.test(lbl)) {
+          changerPhase('valid');
+          noterUneFois('cycle', 'validation_demandee', 'copilote_v2', { phasesS: snapshotPhasesS() });
+        } else if (/D[eé]bloquer/i.test(lbl)) noter('copilote', 'clic_debloquer', 'utilisateur a cliqué Débloquer');
+        else if (/^Cockpit$/i.test(lbl)) { changerPhase('fse'); noter('stellair', 'ouverture_cockpit', 'manuel'); }
+        else if (/^→\s*(ECBU|Rappel|Attente)/i.test(lbl)) { changerPhase('valid'); noter('regul', 'remise_attente', lbl); }
+        else if (/^Lancer le paiement/i.test(lbl)) { changerPhase('fse'); noter('sumup', 'clic_lancer_paiement', anonymiser(lbl, 40)); }
+        else if (/^(?:FSE|Manuel|CB|ESP|CHQ|VIR)$/i.test(lbl)) { changerPhase('fse'); if (/^FSE$/i.test(lbl)) noter('stellair', 'clic_fse_copilote', ''); }
         else if (/^Reset$/i.test(lbl)) noter('stellair', 'clic_reset_cv', '');
+        else if (/Bio normale|ECBU|Patient appel|Injoignable|Mineure/i.test(lbl)) changerPhase('dictee');
       } else {
         // Validation via la barre du bas Somelog
         const r = e.target.getBoundingClientRect?.();
         if (r && r.top > window.innerHeight - 140 && r.left > window.innerWidth * 0.5 && r.width < 160 && !e.target.closest('#copilote-pas')) {
-          noterUneFois('cycle', 'validation_demandee', 'barre_somelog');
+          changerPhase('valid');
+          noterUneFois('cycle', 'validation_demandee', 'barre_somelog', { phasesS: snapshotPhasesS() });
         }
+      }
+    }, true);
+
+    // Focus sur textarea Commentaire (Dictée) ou champ recherche Vidal (Ordo)
+    document.addEventListener('focusin', (e) => {
+      const c = e.target;
+      if (estDansSonde(c)) return;
+      if (c instanceof HTMLTextAreaElement && (c.placeholder || '').startsWith('Commentaire')) {
+        chrono.dernierInputAt = Date.now();
+        changerPhase('dictee');
+      } else if (c instanceof HTMLInputElement && c.type === 'text') {
+        const zoneTxt = c.closest('table, div')?.textContent || '';
+        if (/Vidal|Pharmacie|Sp[eé]cialit[eé]|Rechercher/i.test(zoneTxt)) changerPhase('ordo');
       }
     }, true);
 
     // Saisie / collage dans EXAM ou CAT (longueurs et durées uniquement, jamais le contenu)
     document.addEventListener('input', (e) => {
       const c = e.target;
+      if (c instanceof HTMLInputElement && c.type === 'text') {
+        const zoneTxt = c.closest('table, div')?.textContent || '';
+        if (/Vidal|Pharmacie|Sp[eé]cialit[eé]|Rechercher/i.test(zoneTxt)) changerPhase('ordo');
+        return;
+      }
       if (!(c instanceof HTMLTextAreaElement) || !(c.placeholder || '').startsWith('Commentaire')) return;
+      chrono.dernierInputAt = Date.now();
+      changerPhase('dictee');
       const avant = suiviPas.longueurs.get(c) ?? c.value.length;
       suiviPas.longueurs.set(c, c.value.length);
       const ong = suiviPas.ongletCourant || 'EXAM';
@@ -492,8 +696,12 @@
 
   setInterval(() => {
     try {
-      if (SITE === 'somelog') surveillerSomelog();
-      else surveillerStellair();
+      if (SITE === 'somelog') {
+        surveillerSomelog();
+        majChronoUI();
+      } else {
+        surveillerStellair();
+      }
     } catch { /* jamais bloquant */ }
   }, 1000);
 
@@ -527,6 +735,8 @@
       const stDeb = stEvs[0]?.t || null;
       const stFin = list.find((e) => e.cat === 'stellair' && e.type === 'page' && (e.detail === 'FSE terminée' || e.detail === 'paiement'))?.t || null;
       const finFiche = list.find((e) => e.type === 'fin_fiche');
+      const valEv = list.find((e) => e.type === 'validation_demandee');
+      const phasesS = finFiche?.meta?.phasesS || valEv?.meta?.phasesS || null;
       const mode = list.find((e) => e.type === 'fiche_ouverte')?.detail || list[0].mode || 'consult';
       sessions.push({
         id,
@@ -535,6 +745,7 @@
         debutTs: debut,
         dureeTotaleMs: finVal ? finVal - debut : null,
         stellairMs: stDeb && stFin && stFin >= stDeb ? stFin - stDeb : null,
+        phasesS,
         clics: finFiche?.meta?.clics || 0,
         onglets: list.filter((e) => e.type === 'onglet').length,
         blocages: list.filter((e) => e.type === 'blocage' || e.type === 'lenteur_etape').length,
@@ -582,6 +793,12 @@
 
     const nbIncidents = blocages.length + alertesCopilote.length + bilansNonParses.length + sumupEchecs.length + erreursJs.length + signalements.length;
 
+    const phasesMedianesS = {};
+    for (const p of PHASES_DEF) {
+      const vals = sessions.map((s) => s.phasesS?.[p.id]).filter((x) => typeof x === 'number' && x > 0);
+      phasesMedianesS[p.id] = vals.length ? mediane(vals) : null;
+    }
+
     return {
       genereLe: new Date().toISOString(),
       versionSonde: VERSION,
@@ -591,6 +808,7 @@
       nbReguls: sessions.filter((s) => s.mode === 'regul').length,
       cycleMedianMs: mediane(sessions.map((s) => s.cycleMs)),
       stellairMedianMs: mediane(sessions.map((s) => s.stellairMs)),
+      phasesMedianesS,
       nbIncidents,
       pistes,
       topBlocagesStellair: topBloc.slice(0, 12),
@@ -684,11 +902,69 @@
     #cp-sonde .sd-btn.primary { background: #2e9678; color: #fff; border-color: #2e9678; }
     #cp-sonde .sd-btn.danger { color: #b91c1c; border-color: #fecaca; flex: 0 0 auto; }
     #cp-sonde .sd-note { font-size: 10.5px; color: #64748b; }
+    #cp-sonde .sd-chrono { pointer-events: auto; background: rgba(255,255,255,.96); border: 1px solid #cbd5e1; border-radius: 9px;
+      box-shadow: 0 2px 8px rgba(0,0,0,.10); padding: 5px 8px; width: 276px; font-variant-numeric: tabular-nums; }
+    #cp-sonde .sd-chrono[hidden] { display: none; }
+    #cp-sonde .sd-ch-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; }
+    #cp-sonde .sd-ch-left { display: flex; align-items: baseline; gap: 6px; }
+    #cp-sonde .sd-ch-lbl { font-size: 10.5px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .03em; }
+    #cp-sonde .sd-ch-tot { font-size: 14px; font-weight: 800; color: #0f172a; letter-spacing: .01em; }
+    #cp-sonde .sd-ch-tot.warn { color: #b45309; }
+    #cp-sonde .sd-ch-tot.long { color: #b91c1c; }
+    #cp-sonde .sd-ch-cur { font-size: 10.5px; font-weight: 700; color: #1f6e58; background: #e8f6ee; border: 1px solid #b7e4cf;
+      border-radius: 999px; padding: 1px 7px; }
+    #cp-sonde .sd-ch-tog { font-size: 10px; color: #94a3b8; }
+    #cp-sonde .sd-ch-phases { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; margin-top: 5px; padding-top: 5px;
+      border-top: 1px solid #eef2f6; }
+    #cp-sonde .sd-ch-phases[hidden] { display: none; }
+    #cp-sonde .sd-ph { border: 1px solid #e2e8f0; border-radius: 5px; background: #f8fafc; padding: 2px 5px; cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center; gap: 3px; font: inherit; font-size: 10.5px; color: #475569; }
+    #cp-sonde .sd-ph:hover { border-color: #94a3b8; }
+    #cp-sonde .sd-ph.act { background: #e8f6ee; border-color: #2e9678; color: #165947; font-weight: 700; }
+    #cp-sonde .sd-ph.zero { color: #94a3b8; }
+    #cp-sonde .sd-ph-t { font-weight: 700; }
   `;
 
   let panneauEl = null;
   let btnSondeEl = null;
   let btnSignalerEl = null;
+  let chronoBoxEl = null;
+  let chronoLblEl = null;
+  let chronoTotEl = null;
+  let chronoCurEl = null;
+  let chronoTogEl = null;
+  let chronoPhasesEl = null;
+  const chronoPhaseBtns = {};
+  let chronoPlie = (() => { try { return localStorage.getItem(CLE_CHRONO_PLIE) === '1'; } catch { return false; } })();
+
+  function majChronoUI() {
+    if (SITE !== 'somelog' || !chronoBoxEl) return;
+    if (!chrono.actif) {
+      chronoBoxEl.hidden = true;
+      return;
+    }
+    chronoBoxEl.hidden = false;
+    const now = Date.now();
+    const phasesMs = snapshotPhasesMs(now);
+    const totalMs = Object.values(phasesMs).reduce((a, b) => a + b, 0);
+    const curDef = PHASES_DEF.find((p) => p.id === chrono.phase) || PHASES_DEF[0];
+
+    chronoLblEl.textContent = chrono.mode === 'regul' ? 'Régul' : 'Consult';
+    chronoTotEl.textContent = fmtMMSS(totalMs);
+    chronoTotEl.className = 'sd-ch-tot' + (totalMs >= 15 * 60000 ? ' long' : totalMs >= 10 * 60000 ? ' warn' : '');
+    chronoCurEl.textContent = curDef.label;
+    chronoTogEl.textContent = chronoPlie ? '▸' : '▾';
+    chronoPhasesEl.hidden = chronoPlie;
+
+    for (const p of PHASES_DEF) {
+      const btn = chronoPhaseBtns[p.id];
+      if (!btn) continue;
+      const ms = phasesMs[p.id] || 0;
+      const actif = p.id === chrono.phase && !chrono.fige;
+      btn.className = 'sd-ph' + (actif ? ' act' : ms === 0 ? ' zero' : '');
+      btn.lastChild.textContent = fmtMMSS(ms);
+    }
+  }
 
   function majBadgeSonde() {
     if (!btnSondeEl) return;
@@ -823,9 +1099,60 @@
     btnSignalerEl.onclick = signalerFriction;
 
     bar.append(btnSondeEl, btnSignalerEl);
-    root.append(panneauEl, bar);
+
+    if (SITE === 'somelog') {
+      chronoBoxEl = document.createElement('div');
+      chronoBoxEl.className = 'sd-chrono';
+      chronoBoxEl.hidden = true;
+
+      const top = document.createElement('div');
+      top.className = 'sd-ch-top';
+      top.title = 'Cliquer pour plier/déplier le détail par phase';
+      top.onclick = () => {
+        chronoPlie = !chronoPlie;
+        try { localStorage.setItem(CLE_CHRONO_PLIE, chronoPlie ? '1' : '0'); } catch { /* rien */ }
+        majChronoUI();
+      };
+
+      const left = document.createElement('span');
+      left.className = 'sd-ch-left';
+      chronoLblEl = Object.assign(document.createElement('span'), { className: 'sd-ch-lbl', textContent: 'Consult' });
+      chronoTotEl = Object.assign(document.createElement('span'), { className: 'sd-ch-tot', textContent: '00:00' });
+      left.append(chronoLblEl, chronoTotEl);
+
+      const right = document.createElement('span');
+      right.style.cssText = 'display:inline-flex;align-items:center;gap:5px';
+      chronoCurEl = Object.assign(document.createElement('span'), { className: 'sd-ch-cur', textContent: 'Examen' });
+      chronoTogEl = Object.assign(document.createElement('span'), { className: 'sd-ch-tog', textContent: chronoPlie ? '▸' : '▾' });
+      right.append(chronoCurEl, chronoTogEl);
+      top.append(left, right);
+
+      chronoPhasesEl = document.createElement('div');
+      chronoPhasesEl.className = 'sd-ch-phases';
+      chronoPhasesEl.hidden = chronoPlie;
+      for (const p of PHASES_DEF) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sd-ph zero';
+        b.title = `${p.titre} (cliquer pour basculer manuellement sur cette phase)`;
+        b.onclick = () => changerPhase(p.id);
+        b.append(
+          Object.assign(document.createElement('span'), { textContent: p.label }),
+          Object.assign(document.createElement('span'), { className: 'sd-ph-t', textContent: '00:00' }),
+        );
+        chronoPhaseBtns[p.id] = b;
+        chronoPhasesEl.append(b);
+      }
+
+      chronoBoxEl.append(top, chronoPhasesEl);
+      root.append(panneauEl, chronoBoxEl, bar);
+    } else {
+      root.append(panneauEl, bar);
+    }
+
     document.body.appendChild(root);
     majBadgeSonde();
+    majChronoUI();
   }
 
   if (document.body) monterUI();
