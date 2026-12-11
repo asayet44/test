@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.24
+// @version      2.25
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -64,7 +64,7 @@
   const egal = (a, b, tol = 0.011) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol;
   const eur = (n) => (Number.isFinite(n) ? n.toFixed(2).replace('.', ',') + ' €' : '?');
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
-  const estCopilote = (e) => !!e.closest('[id^="copilote-"], [id^="sr-"]');
+  const estCopilote = (e) => !!e?.closest?.('[id^="copilote-"], [id^="cp-"], [id^="sr-"]');
   const parTexte = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
     (e) => texteDirect(e) === t && !estCopilote(e) && !e.closest('.cssALPAllergieTD')
   );
@@ -1115,6 +1115,22 @@
     // Tiers payant partiel : couvre le 70 % exact ET le 70 % minoré de la participation forfaitaire (ex. 2 €)
     const ratioTiers = fse.total > 0 ? fse.tiers / fse.total : 0;
     if (ratioTiers > 0.76) {
+      // Taux particulier (ex. 80 % FNS/FSV, 90 % Alsace-Moselle…) : essaie la saisie directe TP + CB/ESP/CHQ dans PAS
+      const cTp = casePaiement('TP');
+      const cPat = casePaiement(tuilePat);
+      if (cTp && cPat && !cTp.disabled && !cPat.disabled) {
+        const fmt = (v) => v.toFixed(2).replace('.', ',');
+        setValue(cTp, fmt(fse.tiers));
+        cTp.dispatchEvent(new Event('blur', { bubbles: true }));
+        await pause(250);
+        setValue(cPat, fmt(fse.patient));
+        cPat.dispatchEvent(new Event('blur', { bubbles: true }));
+        await pause(300);
+        await selectionnerMotifTP(fse);
+        if (egal(nombre(cTp.value), fse.tiers, 0.05) && egal(nombre(cPat.value), fse.patient, 0.05)) {
+          return { ok: true };
+        }
+      }
       return {
         ok: false,
         raison: `Taux tiers payant ${Math.round(ratioTiers * 100)} % (≠ 70 %) : saisis TP ${eur(fse.tiers)} + ${tuilePat} ${eur(fse.patient)}`,
@@ -1255,6 +1271,8 @@
     }
   }
 
+  const fseAutoTentees = new Set();
+
   function verifierPontStellair() {
     if (!commentaireVisible()) return;
     const fse = lirePontStellair();
@@ -1276,16 +1294,20 @@
     if (!lireCfg().stellairAuto || appliStellairEnCours) return;
     if (!Number.isFinite(fse.total) || !fse.actes.length) return;
 
-    // Cas 1 : paiement validé dans Stellair (pret) -> Hospit NON + Cotation + Règlement complet
+    // Cas 1 : paiement validé dans Stellair (pret) -> Hospit NON + Cotation + Règlement complet (1 seul essai auto par FSE, jamais de boucle !)
     if (fse.pret && Date.now() - fse.pret <= PREP_RECENTE_MS) {
-      if (deja === `pret:${fse.pret}`) return;
+      const cle = `pret:${fse.pret}`;
+      if (deja === cle || fseAutoTentees.has(cle)) return;
+      fseAutoTentees.add(cle);
       appliquerFSE(fse, false, true);
       return;
     }
 
     // Cas 2 : FSE sécurisée mais paiement pas encore enregistré -> fait déjà Hospit NON + Cotation (+ TP si 0 €)
     if (fse.securiseeAt && Date.now() - fse.securiseeAt <= PREP_RECENTE_MS) {
-      if (deja === `sec:${fse.securiseeAt}` || deja.startsWith('pret:')) return;
+      const cle = `sec:${fse.securiseeAt}`;
+      if (deja === cle || deja.startsWith('pret:') || fseAutoTentees.has(cle)) return;
+      fseAutoTentees.add(cle);
       appliquerFSE(fse, false, egal(fse.patient, 0));
     }
   }
@@ -3863,7 +3885,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.24';
+    verSpan.textContent = 'v2.25';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3910,7 +3932,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.24';
+    bulleMob.title = 'Copilote V2.25';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');

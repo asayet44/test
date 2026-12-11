@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.20
+// @version      2.21
 // @description  FSE Stellair rapide (couleur #2e9678, reset auto au changement de patient, FSE relance toujours une lecture CV après une FSE terminée ou sur nouveau dossier, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
@@ -1787,29 +1787,43 @@
   const ETAPES = [
     {
       nom: 'carte',
-      detecte: () => Boolean(trouverBoutonLireCV()) && !resume.validee && !modaleOuverte(),
+      detecte: () => {
+        if (!trouverBoutonLireCV() || resume.validee || modaleOuverte()) return false;
+        if (estDansEtapeFSE()) return false;
+        const id = lireIdentitePatient();
+        const ddnPas = lireDdnSomelogActive();
+        if (present('Feuille de soins électronique') && present('Créer') && id.ddn && (!ddnPas || id.ddn === ddnPas)) return false;
+        return true;
+      },
       action: async () => {
         const bCv = trouverBoutonLireCV();
         if (!bCv) stop('Bouton « Lire la carte Vitale » introuvable');
         const ddnAvant = lireIdentitePatient().ddn || '';
+        const ddnPas = lireDdnSomelogActive();
         cliquer(bCv);
         afficher('Lecture Carte Vitale…');
         // Attend l'ouverture de la liste bénéficiaires ou le chargement du nouveau patient avant toute étape suivante
         await attendre(() => {
-          if (lignesBeneficiaires().length >= 1 || modaleOuverte()) return true;
+          if (lignesBeneficiaires().length >= 1 || modaleOuverte() || estDansEtapeFSE()) return true;
           const id = lireIdentitePatient();
+          if (id.ddn && ddnPas && id.ddn === ddnPas && present('Créer')) return true;
           return Boolean(id.ddn && id.ddn !== ddnAvant);
         }, 12000);
       },
     },
     {
       nom: 'bénéficiaire',
-      detecte: () => lireCfg().autoBeneficiaire && lignesBeneficiaires().length >= 1,
+      detecte: () => lireCfg().autoBeneficiaire && !estDansEtapeFSE() && !present('Créer') && lignesBeneficiaires().length >= 1,
       action: async () => {
         await pause(200);
+        // Si Stellair/ADRi a déjà auto-sélectionné l'unique bénéficiaire pendant les 200 ms, continue sans bloquer
+        if (!lignesBeneficiaires().length && (estDansEtapeFSE() || present('Créer'))) return;
         const ddnCible = lireDdnSomelogActive();
         const res = await selectionnerBeneficiaireParDdn(ddnCible, false);
-        if (!res.ok) stop(res.raison);
+        if (!res.ok) {
+          if (estDansEtapeFSE() || present('Créer')) return;
+          stop(res.raison);
+        }
         afficher(`Patient ${res.nom || res.ddn} choisi`);
         await attendre(() => lignesBeneficiaires().length === 0 || estDansEtapeFSE(), 6000);
       },
@@ -2020,6 +2034,9 @@
     flux.pause = false;
     flux.choix = choix;
     flux.debut = Date.now();
+    activite = Date.now();
+    miroir = false;
+    bloqueeRaison = '';
     sauver();
     try {
       if (choix === 'plus tard') {

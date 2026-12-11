@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog & Stellair — Sonde Diagnostic
 // @namespace    copilote-somelog-v2
-// @version      2.1
+// @version      2.2
 // @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) + chrono de consultation par phase (Examen, Ordo, Dictée, FSE, Validation) pour Somelog Copilote V2 + Stellair V2. Export JSON prêt à analyser.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.1';
+  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.2';
   const SITE = /stellair/i.test(location.hostname) ? 'stellair' : 'somelog';
   const CLE_JOURNAL = 'sonde-v2-journal';
   const CLE_SESSION = 'sonde-v2-session';
@@ -160,13 +160,18 @@
   }
 
   function trouverEmpreintePatientSomelog() {
-    const t = document.body?.innerText || '';
-    const m = t.match(/\b([MFH]\s+\d+\s*(?:ans?|a|mois|m|jours?|j)(?:\s+\d+\s*(?:mois|m|jours?|j))?\s*\(\d{2}\/\d{2}\/(?:19|20)\d{2}\))/i);
-    if (m) {
-      // Combine l'âge+DDN avec une tranche courte du texte juste avant pour différencier d'éventuels jumeaux
-      const idx = t.indexOf(m[1]);
-      const avant = t.slice(Math.max(0, idx - 45), idx);
-      return empreinte(propre(avant + ' ' + m[1]));
+    if (!document.body) return '';
+    const reDdn = /\b([MFH]\s+\d+\s*(?:ans?|a|mois|m|jours?|j)(?:\s+\d+\s*(?:mois|m|jours?|j))?\s*\(\d{2}\/\d{2}\/(?:19|20)\d{2}\))/i;
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const p = n.parentElement;
+      if (!p || p.closest('#cp-sonde, #copilote-pas, [id^="copilote-"]')) continue;
+      const m = (n.textContent || '').match(reDdn);
+      if (!m) continue;
+      const bloc = p.closest('td, div, tr') || p;
+      const lignes = (bloc.innerText || '').split('\n').map(propre).filter(Boolean);
+      const nom = lignes.find((l) => !reDdn.test(l) && /^[A-ZÀ-Ÿ][A-Za-zÀ-ÿ' -]{3,42}$/.test(l)) || '';
+      return empreinte(`${nom}|${m[1]}`);
     }
     return '';
   }
@@ -480,8 +485,11 @@
         suiviPas.alerteDomSig = '';
       }
 
-      // Diagnostics dictés non trouvés dans le catalogue Somelog (boutons .btn-cim)
-      const cims = [...cp.querySelectorAll('.btn-cim')].filter(estVisible).map((b) => anonymiser(b.textContent, 60)).filter(Boolean);
+      // Diagnostics dictés non trouvés dans le catalogue Somelog (exclut les boutons Stellair dans .st-box)
+      const cims = [...cp.querySelectorAll('.btn-cim')]
+        .filter((b) => estVisible(b) && !b.closest('.st-box') && /^Chercher CIM-10/i.test(propre(b.textContent)))
+        .map((b) => anonymiser(b.textContent, 60))
+        .filter(Boolean);
       const sigC = cims.join(' | ');
       if (sigC && sigC !== suiviPas.cimManquantsSig) {
         suiviPas.cimManquantsSig = sigC;
