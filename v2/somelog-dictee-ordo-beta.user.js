@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.12
+// @version      0.13
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -56,9 +56,21 @@
   };
   const cliquable = (el) => el?.closest?.('[onclick], button, a, label, td') || el;
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
-  const feuilles = (txt, racine = document) => [...racine.querySelectorAll('*')].filter(
-    (e) => texteDirect(e) === txt && !estUI(e)
-  );
+  const feuilles = (txt, racine = document) => {
+    const root = racine === document ? (document.body || document.documentElement) : racine;
+    if (!root) return [];
+    const out = [];
+    const vus = new Set();
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (!n.nodeValue || !n.nodeValue.includes(txt)) continue;
+      const el = n.parentElement;
+      if (!el || vus.has(el) || el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'OPTION') continue;
+      if (texteDirect(el) === txt && !estUI(el)) { vus.add(el); out.push(el); }
+    }
+    return out;
+  };
 
   function serveurOccupe() {
     try {
@@ -94,11 +106,19 @@
         clearTimeout(to);
         resolve(v);
       };
-      const check = () => { try { const v = test(); if (v) done(v); } catch { /* */ } };
+      let tDeb = null;
+      const check = () => {
+        if (fini || tDeb) return;
+        tDeb = setTimeout(() => {
+          tDeb = null;
+          if (fini) return;
+          try { const v = test(); if (v) done(v); } catch { /* */ }
+        }, 120);
+      };
       const obs = new MutationObserver(check);
-      obs.observe(document.body, { childList: true, subtree: true, attributes: true });
-      const iv = setInterval(check, 150);
-      const to = setTimeout(() => done(null), maxMs);
+      obs.observe(document.body, { childList: true, subtree: true });
+      const iv = setInterval(check, 220);
+      const to = setTimeout(() => { clearTimeout(tDeb); done(null); }, maxMs);
     });
   }
 
@@ -1388,7 +1408,8 @@
   let pontMacOk = false;
   setInterval(() => {
     if (document.hidden) return;
-    verifierChangementPatient();
+    // Au repos (file vide et pas de poids saisi), zéro lecture DOM
+    if (itemsFile.length > 0 || poidsDicteKg !== null) verifierChangementPatient();
     if (estMobile() || typeof GM_xmlhttpRequest !== 'function') return;
     GM_xmlhttpRequest({
       method: 'GET',

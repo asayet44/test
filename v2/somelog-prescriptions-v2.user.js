@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Prescriptions intelligentes (auto-apprentissage)
 // @namespace    copilote-prescriptions-v2
-// @version      2.8
+// @version      2.9
 // @description  Apprend automatiquement tes prescriptions (sans aucune donnée patient) selon tranche d'âge (nourrisson/enfant/adulte) + motif d'appel Somelog + diagnostic, et les suggère en 1 clic sur le côté.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -118,9 +118,21 @@
   const estUI = (e) => !!e.closest('[id^="copilote-"], [id^="sr-"], [id^="cp-"]');
   const cliquable = (el) => el?.closest('[onclick], button, a, label, td') || el;
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
-  const feuilles = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
-    (e) => texteDirect(e) === t && !estUI(e)
-  );
+  const feuilles = (t, racine = document) => {
+    const root = racine === document ? (document.body || document.documentElement) : racine;
+    if (!root) return [];
+    const out = [];
+    const vus = new Set();
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (!n.nodeValue || !n.nodeValue.includes(t)) continue;
+      const el = n.parentElement;
+      if (!el || vus.has(el) || el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'OPTION') continue;
+      if (texteDirect(el) === t && !estUI(el)) { vus.add(el); out.push(el); }
+    }
+    return out;
+  };
 
   const estVisibleEl = (el) => {
     if (!el || !el.isConnected) return false;
@@ -617,20 +629,29 @@
     return entree;
   }
 
-  // Écoute frappe recherche Pharmacie
-  for (const type of ['input', 'keyup', 'change']) {
+  // Écoute frappe recherche Pharmacie & saisie posologie (0 scan DOM hors Pharmacie/Vidal)
+  let timerSaisiePoso = null;
+  for (const type of ['input', 'change']) {
     document.addEventListener(type, (e) => {
       if (!e.isTrusted || prescriptionEnCours) return;
-      if (estCaseRecherchePharmacie(e.target) && propre(e.target.value)) {
-        derniereRecherche = propre(e.target.value);
+      const tgt = e.target;
+      if (estUI(tgt)) return;
+      // Ignore immédiatement la frappe dans les grandes zones Commentaire (EXAM / CAT)
+      if (tgt instanceof HTMLTextAreaElement && (tgt.placeholder || '').startsWith('Commentaire')) return;
+      if (estCaseRecherchePharmacie(tgt) && propre(tgt.value)) {
+        derniereRecherche = propre(tgt.value);
         derniereRechercheTs = Date.now();
+        return;
       }
-      // Écoute saisie dans un bloc posologie pour déclencher l'apprentissage passif après 2,5 s de calme
-      if (lireCfg().apprentissageAuto && e.target.closest?.('table, div')) {
+      // Ne scanne les blocs poso QUE si une ligne Vidal a été cliquée récemment ou qu'un bloc est déjà suivi
+      if (!derniereLigne && !blocEnEdition) return;
+      if (!lireCfg().apprentissageAuto) return;
+      clearTimeout(timerSaisiePoso);
+      timerSaisiePoso = setTimeout(() => {
+        if (!tgt.isConnected) return;
         const bs = blocsPoso();
-        const b = bs.find((x) => x.contains(e.target));
+        const b = bs.find((x) => x.contains(tgt));
         if (b && !blocsPlugin.has(b)) {
-          // Associe ce bloc à la ligne Vidal tout juste cliquée (et la consomme pour ne pas contaminer un autre bloc)
           if (!blocVersLigne.has(b) && derniereLigne && Date.now() - derniereLigne.ts < 90_000) {
             blocVersLigne.set(b, derniereLigne);
             derniereLigne = null;
@@ -641,7 +662,7 @@
             timerCapture = setTimeout(() => capturerDernierMed(false), 2500);
           }
         }
-      }
+      }, 220);
     }, true);
   }
 
