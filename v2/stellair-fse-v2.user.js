@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.22
-// @description  FSE Stellair rapide (couleur #2e9678, mode autonome PAS off sans Somelog, ne jamais annuler une FSE en cours sur FSE/Reprendre, reset auto au changement de patient, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
+// @version      2.23
+// @description  FSE Stellair rapide (couleur #2e9678, mode autonome PAS off sans Somelog, pont auto vers Bloc CR local, ne jamais annuler une FSE en cours sur FSE/Reprendre, reset auto au changement de patient, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
+// @match        file:///*/bloc-cr.html*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -111,6 +112,29 @@
       publierEtatVersPAS(GM_getValue(CLE_ETAT_GM, null));
       publierFseVersPAS(GM_getValue(CLE_PONT_GM, null));
     }, 1000);
+    return;
+  }
+
+  /* =========================================================================
+     CÔTÉ BLOC CR LOCAL (file:///.../bloc-cr.html) : pont temps réel Stellair -> Bloc CR
+     ========================================================================= */
+  if (location.protocol === 'file:' && /bloc-cr\.html/i.test(location.pathname)) {
+    const pousserVersBlocCr = () => {
+      try {
+        const fse = GM_getValue(CLE_PONT_GM, null);
+        const etat = GM_getValue(CLE_ETAT_GM, null);
+        window.postMessage({ type: 'copilote-v2-bloc-cr', fse, etat, version: VERSION, t: Date.now() }, '*');
+      } catch { /* rien */ }
+    };
+    pousserVersBlocCr();
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(CLE_PONT_GM, pousserVersBlocCr);
+      GM_addValueChangeListener(CLE_ETAT_GM, pousserVersBlocCr);
+    }
+    window.addEventListener('message', (ev) => {
+      if (ev?.data?.type === 'copilote-v2-bloc-cr-ping') pousserVersBlocCr();
+    });
+    setInterval(pousserVersBlocCr, 1200);
     return;
   }
 

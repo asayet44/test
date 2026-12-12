@@ -39,6 +39,15 @@
     .hbtn:hover { background: rgba(255,255,255,.26); }
     .hbtn.solid { background: #fff; color: var(--green-dark); border-color: #fff; font-weight: 700; }
     .hbtn.solid:hover { background: #f0fdf4; }
+    .st-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600;
+      padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(255,255,255,.32);
+      background: rgba(0,0,0,.14); color: rgba(255,255,255,.88); cursor: pointer;
+    }
+    .st-pill.on { background: rgba(255,255,255,.22); color: #fff; border-color: rgba(255,255,255,.5); }
+    .st-dot { width: 7px; height: 7px; border-radius: 50%; background: #cbd5e1; display: inline-block; }
+    .st-pill.on .st-dot { background: #86efac; }
+    .st-pill.off .st-dot { background: #fca5a5; }
 
     /* Main 2 columns */
     .main { flex: 1; display: grid; grid-template-columns: 310px 1fr; min-height: 0; }
@@ -174,6 +183,7 @@
         <span class="stats" id="stats"></span>
       </div>
       <div class="head-actions">
+        <button type="button" class="st-pill" id="stPill" title="Synchronisation automatique depuis Stellair (cliquer pour activer/couper)"><span class="st-dot"></span><span id="stPillTxt">Stellair en attente</span></button>
         <button type="button" class="hbtn solid" id="btnNew" title="Nouveau CR (Alt+N)">+ Nouveau CR</button>
         <button type="button" class="hbtn" id="btnExport" title="Télécharger une sauvegarde texte de tous les CR">Exporter .txt</button>
         <button type="button" class="hbtn" id="btnPurge" title="Supprimer les CR déjà marqués collés">Purger collés</button>
@@ -195,7 +205,8 @@
 
       <main class="ed" id="editor">
         <div class="ed-top">
-          <input type="text" class="inp-repere" id="inpRepere" placeholder="Repère rapide (ex. H 45a angine, Mme X…) — facultatif" />
+          <input type="text" class="inp-repere" id="inpRepere" placeholder="Repère rapide (ex. H 45a angine, Mme X…) — rempli auto par Stellair" />
+          <button type="button" class="mini-copy" id="btnPullStellair" hidden title="Importer le patient et le paiement en cours depuis Stellair dans cette fiche">← Stellair</button>
           <span class="save-ind" id="saveInd">100 % local · auto-sauvegardé</span>
         </div>
 
@@ -267,7 +278,15 @@
       const btnCopyExam = $('btnCopyExam');
       const btnCopyCat = $('btnCopyCat');
       const btnToggleDone = $('btnToggleDone');
+      const stPill = $('stPill');
+      const stPillTxt = $('stPillTxt');
+      const btnPullStellair = $('btnPullStellair');
       const toastEl = $('toast');
+
+      const AUTO_ST_KEY = 'bloc-cr-auto-stellair';
+      let autoStellair = localStorage.getItem(AUTO_ST_KEY) !== '0';
+      let dernierStellair = null; // { fse, etat, recuAt }
+      let dernierSigApplique = '';
 
       let filtre = 'attente';
       let notes = charger();
@@ -518,6 +537,7 @@
           const p = assurerPaiement(n);
           p.mode = p.mode === b.dataset.m ? '' : b.dataset.m;
           if (p.mode === '70% + CB' && !p.motif) p.motif = 'AMO';
+          n.paiementManuel = true;
           n.updatedAt = Date.now();
           sauver();
           rendrePaiementEditeur(n);
@@ -529,6 +549,7 @@
           const n = noteCourante();
           if (!n) return;
           assurerPaiement(n)[cle] = el.value;
+          n.paiementManuel = true;
           n.updatedAt = Date.now();
           sauver();
           rendreListe();
@@ -538,6 +559,7 @@
         const n = noteCourante();
         if (!n) return;
         assurerPaiement(n).motif = selTpMotif.value;
+        n.paiementManuel = true;
         n.updatedAt = Date.now();
         sauver();
         rendreListe();
@@ -545,6 +567,212 @@
       majChampPay('actes', inpActes);
       majChampPay('montant', inpMontant);
       majChampPay('note', inpPayNote);
+
+      /* =====================================================================
+         PONT TEMPS RÉEL STELLAIR -> BLOC CR (CRÉATION FICHE + PAIEMENT AUTO)
+         ===================================================================== */
+      const numVal = (v) => {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+        const n = parseFloat(String(v || '').replace(/[^\d.,-]/g, '').replace(',', '.'));
+        return Number.isFinite(n) ? n : NaN;
+      };
+      const fmtEur = (n) => (Number.isFinite(n) ? n.toFixed(2).replace('.', ',') : '');
+
+      function construirePaiementDepuisStellair(fse, etat) {
+        if (!fse && !etat) return null;
+        const total = numVal(fse?.total);
+        const patient = numVal(fse?.patient);
+        const amo = numVal(fse?.amo) || 0;
+        const amc = numVal(fse?.amc) || 0;
+        const tiers = (amo + amc > 0)
+          ? (amo + amc)
+          : (Number.isFinite(total) && Number.isFinite(patient) ? Math.max(0, total - patient) : NaN);
+
+        const codes = Array.isArray(fse?.actes) ? fse.actes.map((a) => a.code).filter(Boolean) : [];
+        const actes = codes.join(' + ');
+
+        const payBrut = String(fse?.paiement || 'Carte bancaire');
+        const patMode = /esp/i.test(payBrut) ? 'ESP'
+          : /ch[eè]que/i.test(payBrut) ? 'CHQ'
+          : /d[uû]|plus tard/i.test(payBrut) ? 'DÛ'
+          : 'CB';
+
+        const motifTxt = `${fse?.motif || ''} ${fse?.motifRecap || ''} ${fse?.mode || ''} ${etat?.motif || ''} ${(etat?.droits || []).join(' ')}`;
+        const ald = Boolean(fse?.ald || etat?.ald || /\bALD\b/i.test(motifTxt));
+
+        let mode = '';
+        let motif = '';
+        let montant = '';
+        const notesParts = [];
+
+        if (Number.isFinite(total) && total > 0 && Number.isFinite(patient)) {
+          if (patient <= 0.01) {
+            mode = 'TP 100%';
+            montant = fmtEur(total);
+            if (ald) motif = 'ALD';
+            else if (/\b(C2S|CSS|CMU)\b/i.test(motifTxt)) motif = 'C2S';
+            else if (/\bAME\b/i.test(motifTxt)) motif = 'AME';
+            else if (/\b(AT|MP)\b|accident (?:de|du) travail/i.test(motifTxt)) motif = 'AT';
+            else if (/\bMAT\b|maternit/i.test(motifTxt)) motif = 'MAT';
+            else if (/\bEXO\b|exon[eé]r|invalidit/i.test(motifTxt)) motif = 'EXO';
+            else if ((amo > 0 && amc > 0) || /AMO\s*\+\s*AMC/i.test(motifTxt)) motif = 'AMO+AMC';
+            else motif = 'AMO';
+            notesParts.push('0 € patient');
+          } else if (Math.abs(patient - total) <= 0.02) {
+            mode = patMode;
+            montant = fmtEur(patient);
+          } else {
+            const ratioTiers = tiers / total;
+            motif = (amo > 0 && amc > 0) || /AMO\s*\+\s*AMC/i.test(motifTxt) ? 'AMO+AMC' : 'AMO';
+            if (ratioTiers <= 0.76 && patMode === 'CB') {
+              mode = '70% + CB';
+            } else {
+              mode = patMode;
+              notesParts.push(`TP ${Math.round(ratioTiers * 100)}% (${fmtEur(tiers)} €)`);
+            }
+            montant = fmtEur(patient);
+            notesParts.push(`Total ${fmtEur(total)} €`);
+          }
+        }
+
+        if (etat?.sumup?.statut === 'succes') notesParts.push('SumUp OK');
+        else if (fse?.pret) notesParts.push('FSE + règlement OK');
+        else if (fse?.validee || fse?.securiseeAt) notesParts.push('FSE sécurisée');
+        else if (etat?.enCours) notesParts.push('FSE en cours…');
+
+        return { mode, motif, actes, montant, note: notesParts.join(' · ') };
+      }
+
+      function extraireIdentiteStellair(fse, etat) {
+        const nom = (fse?.identite || etat?.identite || '').trim();
+        const ddn = (fse?.ddn || etat?.ddn || '').trim();
+        if (!nom && !ddn) return null;
+        const repere = [nom, ddn ? `(${ddn})` : ''].filter(Boolean).join(' ');
+        const cle = `${nom.toLowerCase().replace(/\s+/g, ' ')}|${ddn}`;
+        return { nom, ddn, repere, cle };
+      }
+
+      function appliquerStellairDansNote(n, idSt, paySt, forcer = false) {
+        if (!n) return false;
+        let mod = false;
+        if (idSt) {
+          if (!n.repere || !n.repere.trim() || n.stellairKey === idSt.cle || forcer) {
+            if (n.repere !== idSt.repere) { n.repere = idSt.repere; mod = true; }
+          }
+          if (n.stellairKey !== idSt.cle) { n.stellairKey = idSt.cle; mod = true; }
+        }
+        if (paySt && (!n.paiementManuel || forcer)) {
+          const p = assurerPaiement(n);
+          for (const k of ['mode', 'motif', 'actes', 'montant', 'note']) {
+            if (paySt[k] && p[k] !== paySt[k]) { p[k] = paySt[k]; mod = true; }
+          }
+          if (forcer) n.paiementManuel = false;
+        }
+        if (mod) n.updatedAt = Date.now();
+        return mod;
+      }
+
+      function majBadgeStellair() {
+        const vivant = dernierStellair && (Date.now() - dernierStellair.recuAt < 10000);
+        stPill.classList.toggle('on', Boolean(vivant && autoStellair));
+        stPill.classList.toggle('off', !autoStellair);
+        if (!autoStellair) stPillTxt.textContent = 'Auto Stellair OFF';
+        else if (vivant) stPillTxt.textContent = 'Stellair lié';
+        else stPillTxt.textContent = 'Stellair en attente';
+
+        const idSt = vivant ? extraireIdentiteStellair(dernierStellair.fse, dernierStellair.etat) : null;
+        btnPullStellair.hidden = !idSt;
+        if (idSt) btnPullStellair.textContent = `← ${idSt.nom ? idSt.nom.split(' ')[0] : idSt.ddn}`;
+      }
+
+      function traiterMessageStellair(fse, etat) {
+        dernierStellair = { fse, etat, recuAt: Date.now() };
+        majBadgeStellair();
+        if (!autoStellair) return;
+
+        const idSt = extraireIdentiteStellair(fse, etat);
+        if (!idSt) return;
+        const paySt = construirePaiementDepuisStellair(fse, etat);
+        const sig = JSON.stringify({ idSt, paySt });
+        if (sig === dernierSigApplique) return;
+        dernierSigApplique = sig;
+
+        // 1. Cherche une fiche récente (< 4h) correspondant déjà à ce patient (par clé Stellair ou DDN)
+        const now = Date.now();
+        let cible = notes.find((n) => !n.colle && (now - n.createdAt < 4 * 3600e3) && (
+          n.stellairKey === idSt.cle || (idSt.ddn && (n.repere || '').includes(idSt.ddn))
+        ));
+
+        let creee = false;
+        if (!cible) {
+          // 2. Si la fiche courante est totalement vierge, on la réutilise au lieu d'en créer une vide
+          const cur = noteCourante();
+          const curVierge = cur && !cur.stellairKey && !(cur.repere || '').trim() && !(cur.texte || '').trim() && !(cur.paiement?.mode);
+          if (curVierge) {
+            cible = cur;
+          } else {
+            // Vérifie si déjà créée & marquée collée récemment pour la même FSE (ne pas recréer un doublon)
+            const fseId = fse?.pret || fse?.securiseeAt || '';
+            const dejaCollee = notes.find((n) => n.colle && n.stellairKey === idSt.cle && (now - n.createdAt < 90 * 60000) && (!fseId || n.stellairFseId === fseId));
+            if (dejaCollee) return;
+
+            cible = {
+              id: 'cr_' + now + '_' + Math.random().toString(36).slice(2, 6),
+              createdAt: now,
+              updatedAt: now,
+              repere: idSt.repere,
+              texte: '',
+              paiement: { mode: '', motif: '', actes: '', montant: '', note: '' },
+              stellairKey: idSt.cle,
+              stellairFseId: fseId,
+              colle: false,
+            };
+            notes.unshift(cible);
+            creee = true;
+          }
+        }
+
+        const fseId = fse?.pret || fse?.securiseeAt || '';
+        if (fseId) cible.stellairFseId = fseId;
+        const mod = appliquerStellairDansNote(cible, idSt, paySt, false);
+
+        if (creee || mod) {
+          // Bascule sur la nouvelle fiche seulement si l'utilisateur n'est pas en train de taper dans un autre CR
+          const cur = noteCourante();
+          const enTrainDeTaper = document.activeElement === txtCr && cur && cur.id !== cible.id && (cur.texte || '').trim().length > 0;
+          if (creee && !enTrainDeTaper) selId = cible.id;
+          sauver();
+          rendre();
+          if (creee) toast(`Fiche créée depuis Stellair : ${idSt.repere}`);
+        }
+      }
+
+      stPill.onclick = () => {
+        autoStellair = !autoStellair;
+        try { localStorage.setItem(AUTO_ST_KEY, autoStellair ? '1' : '0'); } catch { /* */ }
+        majBadgeStellair();
+        toast(autoStellair ? 'Sync auto Stellair activée' : 'Sync auto Stellair en pause');
+      };
+
+      btnPullStellair.onclick = () => {
+        if (!dernierStellair) return;
+        const n = noteCourante();
+        const idSt = extraireIdentiteStellair(dernierStellair.fse, dernierStellair.etat);
+        const paySt = construirePaiementDepuisStellair(dernierStellair.fse, dernierStellair.etat);
+        if (!n || !idSt) return;
+        appliquerStellairDansNote(n, idSt, paySt, true);
+        sauver();
+        rendre();
+        toast(`Importé depuis Stellair : ${idSt.repere}`);
+      };
+
+      window.addEventListener('message', (ev) => {
+        if (ev?.data?.type === 'copilote-v2-bloc-cr') {
+          traiterMessageStellair(ev.data.fse, ev.data.etat);
+        }
+      });
+      setInterval(majBadgeStellair, 3000);
+      window.postMessage({ type: 'copilote-v2-bloc-cr-ping' }, '*');
 
       inpRepere.addEventListener('input', () => {
         const n = noteCourante();
