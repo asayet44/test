@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.31
+// @version      2.32
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1515,18 +1515,23 @@
      ========================================================================= */
   const css = document.createElement('style');
   css.textContent = `
-    #copilote-pas { position: fixed; top: 56px; right: 10px; z-index: 99998; width: 276px;
+    #copilote-pas { position: fixed; top: 56px; right: 10px; z-index: 99998; width: 316px; min-width: 285px; max-width: 92vw;
       background: #ffffff; border: 2px solid #2e9678; border-radius: 12px;
       box-shadow: 0 6px 20px rgba(0,0,0,.16); font: 12.5px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       color: #1d2a3a; overflow: hidden; }
-    #copilote-pas.replie { width: auto; }
-    #copilote-pas .tete { display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      padding: 6px 10px; background: #2e9678; color: #fff; font-weight: 700; cursor: pointer; user-select: none; }
-    #copilote-pas .tete-titre { display: flex; align-items: center; gap: 6px; font-size: 12.5px; letter-spacing: .1px; }
-    #copilote-pas .tete-ver { font-size: 10.5px; font-weight: 500; color: rgba(255,255,255,.8); }
-    #copilote-pas .tete button { border: 0; background: rgba(255,255,255,.2); color: #fff;
-      border-radius: 5px; padding: 2px 7px; cursor: pointer; font-size: 11px; font-weight: 600; }
-    #copilote-pas .tete button:hover { background: rgba(255,255,255,.3); }
+    #copilote-pas.replie { width: auto !important; min-width: 0; }
+    #copilote-pas.replie .cp-resize-l, #copilote-pas.replie .cp-resize-bl { display: none; }
+    #copilote-pas .cp-resize-l { position: absolute; top: 34px; left: 0; bottom: 14px; width: 6px; cursor: ew-resize; z-index: 4; }
+    #copilote-pas .cp-resize-l:hover { background: rgba(46,150,120,.2); }
+    #copilote-pas .cp-resize-bl { position: absolute; left: 0; bottom: 0; width: 15px; height: 15px; cursor: nesw-resize; z-index: 5;
+      background: linear-gradient(45deg, rgba(46,150,120,.45) 0 4px, transparent 4px 7px, rgba(46,150,120,.45) 7px 10px, transparent 10px); border-bottom-left-radius: 9px; }
+    #copilote-pas .tete { display: flex; justify-content: space-between; align-items: center; gap: 4px;
+      padding: 6px 8px; background: #2e9678; color: #fff; font-weight: 700; cursor: pointer; user-select: none; }
+    #copilote-pas .tete-titre { display: flex; align-items: center; gap: 4px; font-size: 12px; letter-spacing: .1px; min-width: 0; overflow: hidden; white-space: nowrap; }
+    #copilote-pas .tete-ver { font-size: 10px; font-weight: 500; color: rgba(255,255,255,.8); }
+    #copilote-pas .tete button { border: 0; background: rgba(255,255,255,.2); color: #fff; flex-shrink: 0; white-space: nowrap;
+      border-radius: 5px; padding: 2px 5px; cursor: pointer; font-size: 10.5px; font-weight: 600; }
+    #copilote-pas .tete button:hover { background: rgba(255,255,255,.32); }
     #copilote-pas .corps { padding: 8px 9px; display: flex; flex-direction: column; gap: 7px; max-height: 78vh; overflow-y: auto; }
     #copilote-pas.replie .corps { display: none; }
     #copilote-pas .dot { display: inline-block; width: 7px; height: 7px; border-radius: 999px; flex: 0 0 auto; }
@@ -1850,7 +1855,8 @@
     if (!nom && regulEtat.dernierNomFile) nom = regulEtat.dernierNomFile;
     const mAge = t.match(/\b([MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?)\b/);
     const age = mAge ? mAge[1] : '';
-    const mMotif = t.match(/\b[MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?\s+([^\n]{3,220})/);
+    // Ignore la barre supérieure Somelog « F 84a 5m (16/06/1942) ↑ » pour lire le vrai motif clinique
+    const mMotif = t.match(/\b[MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?\s+(?!\(\d{2}\/\d{2}\/\d{4}\))([^\n]{3,220})/);
     const motif = mMotif ? propre(mMotif[1]) : (/RESULTATS D['’]EXAMENS/i.test(t) ? 'RESULTATS D’EXAMENS' : '');
     return { nom, age, tel, telFmt, motif };
   }
@@ -1971,9 +1977,11 @@
     const lienPdf = trouverLienPdfBilan();
     const pdfNom = lienPdf ? propre(lienPdf.textContent) || 'Bilan.pdf' : '';
     const conteneur = trouverConteneurTexteBilan();
-    const texteBrut = conteneur
-      ? extraireTexteAvecSautsDeLigne(conteneur)
-      : (RE_SIGNATURE_BILAN.test(document.body?.textContent || '') ? document.body.textContent : '');
+    // Ne JAMAIS retomber sur document.body.textContent (qui contient les <option> Vidal « Toutes les 5 semaines » !)
+    if (!conteneur) {
+      return lienPdf ? { present: true, pdfSeul: true, pdfNom, lienPdf, estEcbu: /ecbu|urin/i.test(pdfNom) } : null;
+    }
+    const texteBrut = extraireTexteAvecSautsDeLigne(conteneur);
     const texte = texteBrut.split(/fin de compte[-\s]*rendu/i)[0] || texteBrut;
     if (!texte || !RE_SIGNATURE_BILAN.test(texte)) {
       return lienPdf ? { present: true, pdfSeul: true, pdfNom, lienPdf, estEcbu: /ecbu|urin/i.test(pdfNom) } : null;
@@ -2777,6 +2785,7 @@
         opt('Formater les bilans dans le cadre', 'formatterBilanAuto'),
         opt('Ouvrir le dernier bilan auto', 'ouvrirBilanAuto'),
         opt('Hospitalisation NON auto', 'hospitNon'),
+        creerBlocTailleCfg(),
       );
       corps.append(box);
     }
@@ -2895,6 +2904,40 @@
   let serveurBloqueDepuis = 0;
   let dernierRenduCle = '';
   let derniereClePopupAuto = '';
+
+  function appliquerTailleFenetre() {
+    if (!racine || estMobile()) return;
+    const c = lireCfg();
+    const w = Number(c.largeurPx);
+    const h = Number(c.hauteurPx);
+    racine.style.width = (Number.isFinite(w) && w >= 285 && w <= 700) ? `${Math.round(w)}px` : '316px';
+    if (corps) {
+      corps.style.maxHeight = (Number.isFinite(h) && h >= 260 && h <= 1100) ? `${Math.round(h)}px` : '78vh';
+    }
+  }
+
+  function creerBlocTailleCfg() {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid #e2e8f0';
+    wrap.append(Object.assign(document.createElement('span'), {
+      textContent: 'Taille fenêtre (ou glisser bord gauche / coin) :',
+      style: 'font-size:10.5px;color:#475569;font-weight:600',
+    }));
+    const row = document.createElement('div');
+    row.className = 'ligne-btn';
+    const curW = Number(lireCfg().largeurPx) || 316;
+    for (const [lib, px] of [['Normal', 316], ['Large', 400], ['XL', 500]]) {
+      const b = creerBtn(lib, Math.abs(curW - px) < 25 ? 'btn-ok' : 'btn-sec', () => {
+        ecrireCfg({ ...lireCfg(), largeurPx: px, hauteurPx: px >= 400 ? 640 : null });
+        appliquerTailleFenetre();
+        majUI(true);
+      });
+      b.style.textAlign = 'center';
+      row.append(b);
+    }
+    wrap.append(row);
+    return wrap;
+  }
 
   function creerBtn(texte, classe, action) {
     const b = document.createElement('button');
@@ -4128,6 +4171,7 @@
         opt('Dispatch auto dictée → CAT', 'dispatchDicteeAuto'),
         opt('Vérifier Diag avant validation', 'exigerDiag'),
         opt('Vérifier Compta avant validation', 'exigerCompta'),
+        creerBlocTailleCfg(),
         creerBtn('Copier liste diagnostics', 'btn-sec', copierListeDiagnosticsPourPrompt),
         creerBtn('Réappliquer dernière FSE', 'btn-sec', () => {
           const f = lirePontStellair();
@@ -4157,7 +4201,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.31';
+    verSpan.textContent = 'v2.32';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4217,7 +4261,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.31';
+    bulleMob.title = 'Copilote V2.32';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -4227,8 +4271,46 @@
 
     corps = document.createElement('div');
     corps.className = 'corps';
-    racine.append(bulleMob, tete, corps);
+
+    // Poignées de redimensionnement (bord gauche = largeur, coin bas-gauche = largeur + hauteur)
+    const hLeft = document.createElement('div');
+    hLeft.className = 'cp-resize-l';
+    hLeft.title = 'Glisser pour agrandir/réduire la largeur';
+    const hCorner = document.createElement('div');
+    hCorner.className = 'cp-resize-bl';
+    hCorner.title = 'Glisser pour redimensionner la fenêtre';
+    const initDragResize = (ev, avecHauteur) => {
+      if (estMobile() || replie) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const startW = racine.getBoundingClientRect().width;
+      const startH = corps.getBoundingClientRect().height;
+      const onMove = (m) => {
+        const nw = Math.max(285, Math.min(Math.round(window.innerWidth * 0.9), Math.round(startW + (startX - m.clientX))));
+        racine.style.width = `${nw}px`;
+        if (avecHauteur) {
+          const nh = Math.max(260, Math.min(Math.round(window.innerHeight * 0.88), Math.round(startH + (m.clientY - startY))));
+          corps.style.maxHeight = `${nh}px`;
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        const wFinal = Math.round(racine.getBoundingClientRect().width);
+        const hFinal = avecHauteur ? Math.round(parseFloat(corps.style.maxHeight) || corps.getBoundingClientRect().height) : lireCfg().hauteurPx;
+        ecrireCfg({ ...lireCfg(), largeurPx: wFinal, hauteurPx: hFinal || null });
+      };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+    };
+    hLeft.addEventListener('pointerdown', (ev) => initDragResize(ev, false));
+    hCorner.addEventListener('pointerdown', (ev) => initDragResize(ev, true));
+
+    racine.append(bulleMob, tete, corps, hLeft, hCorner);
     document.body.appendChild(racine);
+    appliquerTailleFenetre();
 
     // Sur mobile : un tap en dehors du panneau et des modales le replie en bulle
     document.addEventListener('pointerdown', (e) => {
