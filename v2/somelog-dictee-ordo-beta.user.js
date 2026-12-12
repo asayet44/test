@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.8
+// @version      0.9
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -1437,6 +1437,24 @@
       },
     });
   }, 1200);
+
+  // Réapplication manuelle depuis l'historique Dictées de Copilote V2 (action explicite du médecin)
+  window.addEventListener('cp-reappliquer-ordo', (e) => {
+    const d = e?.detail || {};
+    const lignes = Array.isArray(d.ordonnance) ? d.ordonnance : [];
+    if (!lignes.length) return;
+    if (Number.isFinite(Number(d.poids_kg)) && Number(d.poids_kg) >= 2) {
+      poidsDicteKg = Number(d.poids_kg);
+      if (inpPoidsEl) inpPoidsEl.value = String(poidsDicteKg);
+    }
+    const texteOrdo = lignes.join('\n');
+    const ctxDiag = Array.isArray(d.diagnostics) ? d.diagnostics.join(' ; ') : '';
+    if (taEl) taEl.value = texteOrdo;
+    const meds = extraireBlocOrdonnance(texteOrdo, ctxDiag);
+    if (!meds.length) return;
+    chargerMedsDansFile(meds, true);
+    executerFile(clePatientSomelog());
+  });
 
   let dernierTexteDetecte = '';
   document.addEventListener('input', (e) => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.27
+// @version      2.28
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -634,6 +634,12 @@
     const signature = `${parsed.examen.slice(0, 60)}|${parsed.cat.slice(0, 60)}|${parsed.diagnostics.map((d) => d.nom).join(',')}`;
     if (etat.derniereDicteeSig === signature) return;
     etat.derniereDicteeSig = signature;
+    sauverDicteeLocale({
+      examen: parsed.examen,
+      cat: parsed.cat,
+      diagnostics: parsed.diagnostics.map((d) => d.nom),
+      ordonnance: [],
+    });
 
     dispatchEnCours = true;
     try {
@@ -1581,6 +1587,17 @@
     #copilote-pas .ligne-btn button { flex: 1; }
     #copilote-pas .cfg { display: flex; flex-direction: column; gap: 5px; padding: 7px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; font-size: 11.5px; }
     #copilote-pas .cfg label { display: flex; justify-content: space-between; align-items: center; gap: 6px; color: #334155; }
+    #copilote-pas .hist-box { display: flex; flex-direction: column; gap: 6px; padding: 7px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; max-height: 310px; overflow-y: auto; }
+    #copilote-pas .hist-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; color: #165e4a; }
+    #copilote-pas .hist-item { background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 7px; display: flex; flex-direction: column; gap: 4px; }
+    #copilote-pas .hist-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 10.5px; color: #475569; font-weight: 700; }
+    #copilote-pas .hist-txt { font-size: 11px; color: #1e293b; line-height: 1.3; cursor: pointer; white-space: pre-wrap; }
+    #copilote-pas .hist-tags { display: flex; flex-wrap: wrap; gap: 3px; }
+    #copilote-pas .hist-tag { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #ecfdf5; color: #166534; border: 1px solid #bbf7d0; }
+    #copilote-pas .hist-tag.warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+    #copilote-pas .hist-tag.ordo { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    #copilote-pas .hist-acts { display: flex; gap: 4px; }
+    #copilote-pas .hist-acts button { flex: 1; padding: 4px 6px; font-size: 10.5px; }
     /* Mode mobile : bulle verte #2e9678 48×48 à côté du bouton ordonnances quand replié */
     #copilote-pas .bulle-mob { display: none; position: relative; width: 48px; height: 48px; border: 0; border-radius: 999px;
       background: #2e9678; color: #fff; font-size: 11.5px; font-weight: 700; letter-spacing: .4px; cursor: pointer;
@@ -2758,7 +2775,106 @@
   let corps = null;
   let badgeMob = null;
   let reglagesOuverts = false;
+  let historiqueOuvert = false;
+  let historiqueMac = [];
+  let historiqueStatut = '';
   let replie = estMobile() ? true : lireCfg().replierDefaut;
+
+  const CLE_HIST_LOCAL = 'copilote-v2-hist-dictees';
+  function lireHistLocal() {
+    try { const a = JSON.parse(localStorage.getItem(CLE_HIST_LOCAL) || '[]'); return Array.isArray(a) ? a : []; }
+    catch { return []; }
+  }
+  function sauverDicteeLocale(d) {
+    if (!d || (!d.examen && !d.cat && !d.brut)) return;
+    const now = new Date();
+    const heure = d.heure || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const item = {
+      id: d.id || Date.now(),
+      heure,
+      examen: d.examen || '',
+      cat: d.cat || '',
+      diagnostics: Array.isArray(d.diagnostics) ? d.diagnostics : [],
+      ordonnance: Array.isArray(d.ordonnance) ? d.ordonnance : [],
+      poids_kg: d.poids_kg ?? null,
+      brut: d.brut || '',
+      repli: d.repli || '',
+    };
+    const sig = `${item.examen.slice(0, 45)}|${item.cat.slice(0, 45)}`;
+    const exist = lireHistLocal().filter((x) => `${(x.examen || '').slice(0, 45)}|${(x.cat || '').slice(0, 45)}` !== sig);
+    exist.unshift(item);
+    try { localStorage.setItem(CLE_HIST_LOCAL, JSON.stringify(exist.slice(0, 12))); } catch { /* */ }
+  }
+  function fusionnerHistoriqueDictees() {
+    const out = [];
+    const vus = new Set();
+    for (const x of [...historiqueMac, ...lireHistLocal()]) {
+      const sig = `${(x.examen || x.brut || '').slice(0, 45)}|${(x.cat || '').slice(0, 45)}`;
+      if (!sig || sig === '|' || vus.has(sig)) continue;
+      vus.add(sig);
+      out.push(x);
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+  function chargerHistoriqueMac(forcerUI = false) {
+    if (estMobile() || typeof GM_xmlhttpRequest !== 'function') {
+      if (forcerUI) majUI(true);
+      return;
+    }
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: 'http://127.0.0.1:8914/historique',
+      timeout: 1800,
+      onerror: () => {
+        historiqueStatut = 'Pont Mac hors ligne (historique local affiché)';
+        if (forcerUI) majUI(true);
+      },
+      onload: (r) => {
+        if (r.status !== 200) return;
+        try {
+          const data = JSON.parse(r.responseText);
+          if (Array.isArray(data.items)) {
+            historiqueMac = data.items;
+            historiqueStatut = '';
+            if (forcerUI || historiqueOuvert) majUI(true);
+          }
+        } catch { /* */ }
+      },
+    });
+  }
+  async function appliquerDicteeStruct(d, avecOrdo = false) {
+    if (!d) return;
+    await allerSurOnglet('EXAM');
+    const cExam = commentaireVisible();
+    const texteExam = d.examen || d.brut || '';
+    if (texteExam && cExam) {
+      setValue(cExam, texteExam.slice(0, 1500));
+      etat.examRempli = true;
+    }
+    for (const nom of (d.diagnostics || [])) {
+      const ent = parserEntreeDiag(nom);
+      if (etat.diagsAjoutes.has(simple(ent.nom))) continue;
+      const cleT = simple(ent.nom + '|' + ent.codeCim);
+      etat.diagsTraites.add(cleT);
+      await ajouterDiagnostic(ent);
+    }
+    if (d.cat) await ecrireDansCAT(d.cat, false);
+    if (avecOrdo && Array.isArray(d.ordonnance) && d.ordonnance.length) {
+      window.dispatchEvent(new CustomEvent('cp-reappliquer-ordo', {
+        detail: { ordonnance: d.ordonnance, diagnostics: d.diagnostics || [], poids_kg: d.poids_kg ?? null },
+      }));
+    }
+    majUI(true);
+  }
+  function formaterDicteeCopie(d) {
+    const blocs = [];
+    if (d.examen || d.brut) blocs.push(`EXAMEN :\n${d.examen || d.brut}`);
+    if (d.cat) blocs.push(`CONDUITE À TENIR :\n${d.cat}`);
+    if (d.diagnostics?.length) blocs.push(`DIAGNOSTIC :\n${d.diagnostics.join(' ; ')}`);
+    if (d.ordonnance?.length) blocs.push(`ORDONNANCE :\n${d.ordonnance.join('\n')}`);
+    return blocs.join('\n\n');
+  }
   let serveurBloqueDepuis = 0;
   let dernierRenduCle = '';
   let derniereClePopupAuto = '';
@@ -3392,6 +3508,8 @@
       chk: [chk.exam, chk.diag, chk.cat, chk.hospit, chk.compta, chk.manquants.length],
       serveurBloque,
       reglagesOuverts,
+      historiqueOuvert,
+      histLen: historiqueOuvert ? `${historiqueMac.length}:${lireHistLocal().length}:${historiqueStatut}` : '',
       ddnPas,
       ikPas,
       alerteDdn: etat.alerteDdn ? `${etat.alerteDdn.ddnFse}|${etat.alerteDdn.ddnPas}` : '',
@@ -3829,23 +3947,7 @@
         const d = etat.dicteeMac;
         etat.dicteeMac = null;
         majUI(true);
-        if (!d) return;
-        await allerSurOnglet('EXAM');
-        const cExam = commentaireVisible();
-        if (d.examen && cExam) {
-          setValue(cExam, d.examen.slice(0, 1500));
-          etat.examRempli = true;
-        }
-        for (const nom of (d.diagnostics || [])) {
-          const ent = parserEntreeDiag(nom);
-          const cleT = simple(ent.nom + '|' + ent.codeCim);
-          if (!etat.diagsTraites.has(cleT)) {
-            etat.diagsTraites.add(cleT);
-            await ajouterDiagnostic(ent);
-          }
-        }
-        if (d.cat) await ecrireDansCAT(d.cat, false);
-        majUI(true);
+        await appliquerDicteeStruct(d, false);
       }));
     }
 
@@ -3904,6 +4006,89 @@
       : 'Valider le dossier';
     corps.append(creerBtn(labelVal, chk.manquants.length ? 'btn-warn' : 'btn-ok', validerDossierSecurise));
 
+    // 8bis. Historique des dictées (réapplication 1 clic EXAM/CAT/Diag/Ordo sans copier-coller le terminal)
+    if (historiqueOuvert) {
+      const box = document.createElement('div');
+      box.className = 'hist-box';
+      const head = document.createElement('div');
+      head.className = 'hist-head';
+      const items = fusionnerHistoriqueDictees();
+      head.append(Object.assign(document.createElement('span'), { textContent: `Historique dictées (${items.length})` }));
+      const bRef = Object.assign(document.createElement('button'), { type: 'button', className: 'btn btn-sec', textContent: 'Actualiser' });
+      bRef.style.cssText = 'padding:2px 6px;font-size:10px;width:auto';
+      bRef.onclick = () => chargerHistoriqueMac(true);
+      head.append(bRef);
+      box.append(head);
+
+      if (historiqueStatut) {
+        box.append(Object.assign(document.createElement('div'), {
+          textContent: historiqueStatut,
+          style: 'font-size:10px;color:#92400e',
+        }));
+      }
+      if (!items.length) {
+        box.append(Object.assign(document.createElement('div'), {
+          textContent: 'Aucune dictée enregistrée pour le moment.',
+          style: 'font-size:11px;color:#64748b',
+        }));
+      }
+      for (const it of items) {
+        const card = document.createElement('div');
+        card.className = 'hist-item';
+        const meta = document.createElement('div');
+        meta.className = 'hist-meta';
+        meta.append(Object.assign(document.createElement('span'), { textContent: it.heure || '—' }));
+        const tags = document.createElement('span');
+        tags.className = 'hist-tags';
+        if (it.repli) {
+          tags.append(Object.assign(document.createElement('span'), { className: 'hist-tag warn', textContent: `repli: ${it.repli}` }));
+        }
+        for (const dg of (it.diagnostics || []).slice(0, 2)) {
+          tags.append(Object.assign(document.createElement('span'), { className: 'hist-tag', textContent: dg }));
+        }
+        if (it.ordonnance?.length) {
+          tags.append(Object.assign(document.createElement('span'), { className: 'hist-tag ordo', textContent: `Ordo (${it.ordonnance.length})` }));
+        }
+        meta.append(tags);
+
+        const complet = formaterDicteeCopie(it);
+        const resume = (it.examen || it.brut || it.cat || '').replace(/\s+/g, ' ');
+        const court = resume.length > 110 ? resume.slice(0, 108) + '…' : resume;
+        const txtEl = document.createElement('div');
+        txtEl.className = 'hist-txt';
+        txtEl.textContent = court;
+        txtEl.title = 'Cliquer pour afficher/masquer le texte complet';
+        let deplie = false;
+        txtEl.onclick = () => { deplie = !deplie; txtEl.textContent = deplie ? complet : court; };
+
+        const acts = document.createElement('div');
+        acts.className = 'hist-acts';
+        acts.append(creerBtn('Réappliquer', 'btn-ok', async () => {
+          historiqueOuvert = false;
+          majUI(true);
+          await appliquerDicteeStruct(it, false);
+        }));
+        if (it.ordonnance?.length) {
+          acts.append(creerBtn(`Ordo (${it.ordonnance.length})`, 'btn-mac', () => {
+            window.dispatchEvent(new CustomEvent('cp-reappliquer-ordo', {
+              detail: { ordonnance: it.ordonnance, diagnostics: it.diagnostics || [], poids_kg: it.poids_kg ?? null },
+            }));
+          }));
+        }
+        const bCop = creerBtn('Copier', 'btn-sec', async () => {
+          try {
+            await navigator.clipboard.writeText(complet);
+            bCop.textContent = 'Copié ✓';
+            setTimeout(() => { bCop.textContent = 'Copier'; }, 1200);
+          } catch { window.prompt('Copier la dictée :', complet); }
+        });
+        acts.append(bCop);
+        card.append(meta, txtEl, acts);
+        box.append(card);
+      }
+      corps.append(box);
+    }
+
     // 9. Réglages
     if (reglagesOuverts) {
       const cfg = lireCfg();
@@ -3955,7 +4140,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.27';
+    verSpan.textContent = 'v2.28';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3972,12 +4157,25 @@
       dernierRenduCle = '';
       majUI(true);
     };
+    const bHist = document.createElement('button');
+    bHist.type = 'button';
+    bHist.textContent = 'Dictées';
+    bHist.title = 'Historique des dernières dictées (réappliquer en 1 clic si échec)';
+    bHist.onclick = (e) => {
+      e.stopPropagation();
+      historiqueOuvert = !historiqueOuvert;
+      if (historiqueOuvert) reglagesOuverts = false;
+      if (replie) { replie = false; racine.classList.remove('replie'); bPli.textContent = '–'; }
+      if (historiqueOuvert) chargerHistoriqueMac(true);
+      majUI(true);
+    };
     const bCfg = document.createElement('button');
     bCfg.type = 'button';
     bCfg.textContent = 'Config';
     bCfg.onclick = (e) => {
       e.stopPropagation();
       reglagesOuverts = !reglagesOuverts;
+      if (reglagesOuverts) historiqueOuvert = false;
       if (replie) { replie = false; racine.classList.remove('replie'); bPli.textContent = '–'; }
       majUI(true);
     };
@@ -3994,7 +4192,7 @@
       }
     };
     bPli.onclick = (e) => { e.stopPropagation(); basculerPli(); };
-    actions.append(btnSwitchMode, bCfg, bPli);
+    actions.append(btnSwitchMode, bHist, bCfg, bPli);
     tete.append(titre, actions);
     tete.onclick = basculerPli;
 
@@ -4002,7 +4200,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.27';
+    bulleMob.title = 'Copilote V2.28';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -4117,6 +4315,8 @@
         if (d.id <= dernierIdDictee) return;
         dernierIdDictee = d.id;
         sessionStorage.setItem('copilote-v2-dictee-id', String(dernierIdDictee));
+        sauverDicteeLocale(d);
+        if (historiqueOuvert) chargerHistoriqueMac(true);
         // Ignore silencieusement si déjà collé dans EXAM (évite tout doublon)
         const c = commentaireVisible();
         const dejaColle = d.examen && c && propre(c.value).includes(propre(d.examen).slice(0, 35));
