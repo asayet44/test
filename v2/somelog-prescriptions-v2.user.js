@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Prescriptions intelligentes (auto-apprentissage)
 // @namespace    copilote-prescriptions-v2
-// @version      2.5
+// @version      2.6
 // @description  Apprend automatiquement tes prescriptions (sans aucune donnée patient) selon tranche d'âge (nourrisson/enfant/adulte) + motif d'appel Somelog + diagnostic, et les suggère en 1 clic sur le côté.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -170,10 +170,17 @@
   function setValue(el, v) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
       : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    try { el.focus(); } catch { /* */ }
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    el.click();
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
-    for (const type of ['input', 'keyup', 'change', 'blur']) {
-      el.dispatchEvent(type === 'keyup' ? new KeyboardEvent('keyup', { bubbles: true }) : new Event(type, { bubbles: true }));
-    }
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: String(v).slice(-1) || '0', bubbles: true }));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: String(v).slice(-1) || '0', bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    try { el.blur(); } catch { /* */ }
   }
 
   // Champ de recherche Pharmacie : input + keyup uniquement (évite un double PostBack ASP.NET avant clic Rechercher)
@@ -357,7 +364,20 @@
     let d = feuilles('Durée', bloc)[0];
     while (d && !d.querySelector?.('input')) d = d.parentElement;
     const duree = d?.querySelector('input[type=number], input[type=text], input:not([type])');
-    if (med.duree && duree) setValue(duree, med.duree);
+    if (med.duree && duree) {
+      setValue(duree, med.duree);
+      // Validation différée sur la case Durée (ex. « 7 » jours) pour que Vidal.js débloque la validation d'ordonnance
+      setTimeout(() => {
+        if (!duree.isConnected) return;
+        try { duree.focus(); } catch { /* */ }
+        duree.click();
+        duree.dispatchEvent(new KeyboardEvent('keyup', { key: String(med.duree).slice(-1) || '7', bubbles: true }));
+        duree.dispatchEvent(new Event('input', { bubbles: true }));
+        duree.dispatchEvent(new Event('change', { bubbles: true }));
+        duree.dispatchEvent(new Event('blur', { bubbles: true }));
+        try { duree.blur(); } catch { /* */ }
+      }, 90);
+    }
 
     if (med.unite) {
       const reU = new RegExp(med.unite.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[- ]/g, '.?'), 'i');

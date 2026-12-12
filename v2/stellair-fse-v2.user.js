@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.24
-// @description  FSE Stellair rapide (couleur #2e9678, fix blocages bénéficiaire/ADRi/prise en charge/sécurisation, mode autonome PAS off, pont Bloc CR, zéro crash flux null, zéro résidu SumUp sur C2S/0€).
+// @version      2.25
+// @description  FSE Stellair rapide (couleur #2e9678, gestion quota 20 SNP/semaine, nom patient propre sans badge ALD/C2S, reset nouveau dossier Somelog, fix bénéficiaire/ADRi/sécurisation, mode autonome PAS off, pont Bloc CR).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @match        file:///*/bloc-cr.html*
@@ -760,9 +760,50 @@
       && !/^(Stellair|Prise en charge|Parcours|Supports de droits|Carte Vitale|Droits en ligne|Feuille de soins|Facturation)/i.test(t);
   };
 
+  const RE_QUOTA_SNP = /acte\s+SNP\s+a\s+d[eé]j[àa]\s+[eé]t[eé]\s+factur[eé]\s+20\s+fois/i;
+  const quotaSnpDetecte = () => RE_QUOTA_SNP.test(document.body?.innerText || '')
+    || lireAlertesPage().some((a) => RE_QUOTA_SNP.test(a));
+
+  function retirerActeSnp() {
+    if (!present('Rechercher un favori')) return false;
+    const saisis = lireActesSaisis();
+    const snp = (saisis.actes || []).find((a) => /\bSNP\b/i.test(a.texte || a.code || ''));
+    if (snp?.btnDel) {
+      cliquer(snp.btnDel, true);
+      bloqueeRaison = '';
+      afficher('SNP retiré — choisis la cotation adaptée');
+      setTimeout(() => publierEtatLive(true), 300);
+      return true;
+    }
+    if (saisis.btnVider) {
+      cliquer(saisis.btnVider, true);
+      bloqueeRaison = '';
+      afficher('Séance vidée — choisis la cotation adaptée');
+      setTimeout(() => publierEtatLive(true), 300);
+      return true;
+    }
+    return false;
+  }
+
+  async function retourAuxActesPourSnp() {
+    for (let i = 0; i < 3; i++) {
+      if (present('Rechercher un favori')) {
+        retirerActeSnp();
+        return;
+      }
+      const nav = trouverNavStellair();
+      if (!nav.precedent?.el) break;
+      cliquer(cliquable(nav.precedent.el), true);
+      await pause(450);
+    }
+    if (present('Rechercher un favori')) retirerActeSnp();
+    dessiner();
+  }
+
   function lireIdentitePatient() {
     if (lignesBeneficiaires().length >= 2) return { nom: '', ddn: '' };
 
+    const RE_BADGE_SEUL = /^(?:ALD|C2S|CSS|AME|AT|MP|EXO|CMU|ACS|PUMA|MAT|MATERNIT[EÉ]|INVALIDIT[EÉ]|PENSION)(?:\s*[\/·,+| -]\s*(?:ALD|C2S|CSS|AME|AT|MP|EXO|CMU|ACS|PUMA|MAT))*$/i;
     const candidats = [];
     for (const el of document.body.querySelectorAll('*')) {
       if (el.closest('#copilote-stellair, #copilote-sumup-modal') || !visible(el)) continue;
@@ -782,7 +823,11 @@
       for (let p = cible.el.parentElement, h = 0; p && h < 4 && !nom; p = p.parentElement, h++) {
         const lignes = (p.innerText || '').split('\n').map(norm).filter(Boolean);
         const idx = lignes.findIndex((l) => l.includes(cible.ddn));
-        if (idx > 0 && estNomValide(lignes[idx - 1])) nom = lignes[idx - 1];
+        for (let j = idx - 1; j >= 0 && j >= idx - 3; j--) {
+          const cand = lignes[j].replace(/\s+(?:ALD|C2S|CSS|AME|AT|MP|EXO|CMU)\b/gi, '').trim();
+          if (!cand || RE_BADGE_SEUL.test(lignes[j]) || RE_BADGE_SEUL.test(cand)) continue;
+          if (estNomValide(cand)) { nom = cand; break; }
+        }
       }
       return { nom, ddn: cible.ddn };
     }
@@ -1598,6 +1643,7 @@
       message,
       bloque: Boolean(bloqueeRaison),
       raisonBlocage: bloqueeRaison,
+      quotaSnp: quotaSnpDetecte(),
       alertes,
       identite: resume.identite || nomActuel || '',
       ddn: resume.ddn || ddnActuelle || '',
@@ -1704,12 +1750,11 @@
     const pasDdn = lireDdnSomelogActive();
     if (pasDdn !== pasDdnActive) {
       pasDdnActive = pasDdn;
-      // Nouveau dossier Somelog ouvert après une FSE déjà validée -> reset propre (zéro fausse discordance DDN ni vieux montant SumUp)
-      const fsePrecedenteFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && (!flux || flux.manuel)));
-      if (!flux && fsePrecedenteFinie && pasDdn && pasDdn !== ddnTerminee && pasDdn !== ddnActuelle) {
+      // Nouveau dossier Somelog ouvert (hors FSE active en cours) -> reset propre : nouveau patient en attente FSE !
+      if (!flux && pasDdn && pasDdn !== ddnActuelle) {
         if (!ddnTerminee && (ddnActuelle || resume.ddn)) ddnTerminee = ddnActuelle || resume.ddn;
         resetPatientStellair(true);
-        afficher('Nouveau patient détecté — prêt');
+        afficher(`Nouveau patient (${pasDdn}) — attente FSE`);
       } else {
         dessiner();
       }
@@ -1985,6 +2030,12 @@
         let ikValideAuto = false;
         const pret = () => {
           if (!present('Rechercher un favori')) return true;
+          // Quota 20 SNP/semaine atteint : stoppe immédiatement et désactive le favori auto SNP !
+          if (quotaSnpDetecte()) {
+            const c = lireCfg();
+            if (/\bSNP\b/i.test(c.favoriAuto || '')) ecrireCfg({ ...c, favoriAuto: '' });
+            stop('Quota 20 SNP/sem atteint : retire SNP, choisis une autre cotation et relance');
+          }
           // Ne jamais cliquer Suivant tant que le popup « Acte IK » est ouvert
           if (trouverPopupIk()) {
             if (!ikTraitePopup) {
@@ -2027,6 +2078,11 @@
       nom: 'récapitulatif',
       detecte: () => present(/^Facturation - /),
       action: async () => {
+        if (quotaSnpDetecte()) {
+          const c = lireCfg();
+          if (/\bSNP\b/i.test(c.favoriAuto || '')) ecrireCfg({ ...c, favoriAuto: '' });
+          stop('Quota 20 SNP/sem atteint : retourne aux actes pour retirer SNP');
+        }
         const forcages = casesForcageNonCochees();
         if (forcages.length) {
           stop(`Forçage requis : ${forcages[0].texte}`);
@@ -2319,6 +2375,14 @@
         setTimeout(() => publierEtatLive(true), 300);
         break;
       }
+      case 'retirer_snp': {
+        retirerActeSnp();
+        break;
+      }
+      case 'retour_actes_snp': {
+        await retourAuxActesPourSnp();
+        break;
+      }
       case 'suivant_actes': {
         forcerSuivantActes = true;
         if ((!flux || flux.pause) && present('Rechercher un favori')) {
@@ -2451,6 +2515,11 @@
 
     if (miroir && Date.now() - dernierMiroir > 1500) rafraichirMiroir();
     if (!flux || occupe || flux.pause) return;
+    if (!flux.manuel && quotaSnpDetecte()) {
+      const c = lireCfg();
+      if (/\bSNP\b/i.test(c.favoriAuto || '')) ecrireCfg({ ...c, favoriAuto: '' });
+      return bloquerSurPage('Quota 20 SNP/sem atteint : retire SNP et choisis une autre cotation', etapeVisibleActuelle());
+    }
     if (!flux.attente && !flux.manuel && Date.now() - flux.debut > DUREE_MAX_MS) {
       return terminer(resume.validee ? 'FSE validée ✔ (fin manuelle)' : 'Temps dépassé, arrêt');
     }
@@ -2761,6 +2830,33 @@
 
     if (surActes && flux && !flux.manuel && !flux.pause) {
       body.append(bouton('Suivant maintenant', st('#2e9678'), () => { forcerSuivantActes = true; }));
+    }
+
+    if (quotaSnpDetecte()) {
+      const bSnp = document.createElement('div');
+      bSnp.style.cssText = 'padding:6px 7px;border-radius:7px;background:#fffbeb;border:1px solid #f59e0b;color:#92400e;font-size:11px;display:flex;flex-direction:column;gap:4px';
+      bSnp.append(Object.assign(document.createElement('div'), {
+        textContent: 'Quota 20 SNP/semaine atteint',
+        style: 'font-weight:700',
+      }));
+      if (surActes) {
+        bSnp.append(bouton('Retirer SNP', 'padding:5px;border:1px solid #e11d48;border-radius:6px;background:#fff;color:#be123c;font-weight:700;font-size:11px;cursor:pointer', retirerActeSnp));
+        const autresFavs = detecterFavorisActes().filter((f) => !/\bSNP\b/i.test(f)).slice(0, 6);
+        if (autresFavs.length) {
+          const wrapF = document.createElement('div');
+          wrapF.style.cssText = 'display:flex;flex-wrap:wrap;gap:3px';
+          for (const nomF of autresFavs) {
+            wrapF.append(bouton(nomF, 'padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#1e293b;font-size:10.5px;font-weight:600;cursor:pointer', () => {
+              cliquerFavoriActes(nomF);
+              afficher(`Favori : ${nomF}`);
+            }));
+          }
+          bSnp.append(wrapF);
+        }
+      } else {
+        bSnp.append(bouton('← Retour aux actes (retirer SNP)', st('#e08a00', '#fff', 'padding:5px;font-size:11px'), retourAuxActesPourSnp));
+      }
+      body.append(bSnp);
     }
 
     // Boutons principaux : juste FSE (intelligent) + petit Manuel (sans emoji), ou Pause / Stop

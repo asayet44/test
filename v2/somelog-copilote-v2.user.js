@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.25
+// @version      2.26
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -889,18 +889,45 @@
 
   function barreDuBas() {
     const h = window.innerHeight;
+    const RE_BOUTON_EXTERNE = /^(?:Auto\s*(?:ON|OFF)|🖨|Imprimer|Constantes|Sonde|Signaler|⚙|⚡)/i;
+    const estExterneFlottant = (el) => {
+      if (estCopilote(el)) return true;
+      if (RE_BOUTON_EXTERNE.test(propre(el.textContent))) return true;
+      for (let p = el; p && p !== document.body; p = p.parentElement) {
+        if (estCopilote(p)) return true;
+        if (p.id === 'form1') return false;
+        const cs = getComputedStyle(p);
+        if (cs.position === 'fixed' && !p.closest('#form1')) return true;
+      }
+      return false;
+    };
+
     const vus = new Set();
-    return [...document.querySelectorAll('img, svg, i, a, button, span, div, [onclick]')]
-      .filter((e) => !estCopilote(e))
+    const candidats = [...document.querySelectorAll('img, svg, i, a, button, span, div, [onclick]')]
+      .filter((e) => !estExterneFlottant(e))
       .map((e) => cliquable(e))
       .filter((c) => {
-        if (vus.has(c) || !(c.matches('[onclick], a, button'))) return false;
+        if (!c || vus.has(c) || estExterneFlottant(c)) return false;
+        if (!c.matches('[onclick], a, button')) return false;
         const r = c.getBoundingClientRect();
-        if (!(r.width && r.height < 130 && r.width < 200 && r.top > h - 150 && r.bottom <= h + 5)) return false;
+        if (!(r.width > 12 && r.height > 12 && r.height < 130 && r.width < 180 && r.top > h - 160 && r.bottom <= h + 10)) return false;
         vus.add(c);
         return true;
       })
       .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+
+    // Somelog affiche exactement 4 icônes (👮 💾 🖨 ✔) alignées horizontalement dans la barre arrondie du bas
+    if (candidats.length > 4) {
+      const sansTexte = candidats.filter((c) => propre(c.textContent).length <= 2);
+      if (sansTexte.length === 4) return sansTexte;
+      // Regroupe par ligne horizontale (écart vertical < 20 px)
+      for (const ref of sansTexte.length ? sansTexte : candidats) {
+        const y = ref.getBoundingClientRect().top;
+        const groupe = (sansTexte.length ? sansTexte : candidats).filter((c) => Math.abs(c.getBoundingClientRect().top - y) < 22);
+        if (groupe.length === 4) return groupe;
+      }
+    }
+    return candidats;
   }
 
   function boutonValiderSomelog() {
@@ -909,7 +936,7 @@
       [...c.attributes].map((a) => a.value).join(' ') + ' ' + [...c.querySelectorAll('*')].map((x) => x.getAttribute('class') || '').join(' ')
     ));
     if (parNom.length === 1) return parNom[0];
-    return barre.length === 4 ? barre[3] : null;
+    return barre.length >= 4 ? barre[barre.length - 1] : null;
   }
 
   async function attendreOkConfirmation() {
@@ -1293,6 +1320,8 @@
 
     if (!lireCfg().stellairAuto || appliStellairEnCours) return;
     if (!Number.isFinite(fse.total) || !fse.actes.length) return;
+    // Si 2 dossiers/onglets Somelog sont ouverts : n'applique automatiquement que sur le dossier dont la DDN concorde !
+    if (ddnPas && fse.ddn && fse.ddn !== ddnPas) return;
 
     // Cas 1 : paiement validé dans Stellair (pret) -> Hospit NON + Cotation + Règlement complet (1 seul essai auto par FSE, jamais de boucle !)
     if (fse.pret && Date.now() - fse.pret <= PREP_RECENTE_MS) {
@@ -1306,7 +1335,8 @@
     // Cas 2 : FSE sécurisée mais paiement pas encore enregistré -> fait déjà Hospit NON + Cotation (+ TP si 0 €)
     if (fse.securiseeAt && Date.now() - fse.securiseeAt <= PREP_RECENTE_MS) {
       const cle = `sec:${fse.securiseeAt}`;
-      if (deja === cle || deja.startsWith('pret:') || fseAutoTentees.has(cle)) return;
+      const dejaPretMemeFse = Boolean(fse.pret && deja === `pret:${fse.pret}`);
+      if (deja === cle || dejaPretMemeFse || fseAutoTentees.has(cle)) return;
       fseAutoTentees.add(cle);
       appliquerFSE(fse, false, egal(fse.patient, 0));
     }
@@ -1350,6 +1380,7 @@
     if (etat.signatureFiche && sig && sig !== etat.signatureFiche) {
       etat = nouvelEtat();
       etat.signatureFiche = sig;
+      fseAutoTentees.clear();
       if (ddn) { derniereDdnEnvoyee = ''; publierDdnVersStellair(ddn, true); }
       majUI(true);
     } else if (!etat.signatureFiche && sig) {
@@ -3514,7 +3545,25 @@
     const idNom = st?.identite || etat.fseAppliquee?.identite || '';
     const idDdn = st?.ddn || etat.fseAppliquee?.ddn || '';
     const droits = extraireDroitsStellair(st);
-    if (idNom || idDdn || droits.length) {
+    const ancienPatientStellair = Boolean(ddnPas && idDdn && idDdn !== ddnPas && !st?.enCours && !st?.enPause);
+    const infosPas = lireInfosRegulFiche();
+
+    if (ddnPas && (!idDdn || ancienPatientStellair)) {
+      // Nouveau dossier Somelog ouvert : affiche clairement le patient Somelog en attente de FSE (zéro résidu du patient précédent)
+      const cardWait = document.createElement('div');
+      cardWait.className = 'st-card-id';
+      const top = document.createElement('div');
+      top.className = 'st-id-top';
+      top.append(
+        Object.assign(document.createElement('span'), { textContent: infosPas.nom || 'Nouveau patient' }),
+        Object.assign(document.createElement('span'), { className: 'st-id-ddn', textContent: ddnPas }),
+      );
+      const meta = document.createElement('div');
+      meta.className = 'st-id-meta';
+      meta.textContent = ['En attente FSE', ikPas > 0 && `IK ${ikPas}`].filter(Boolean).join(' · ');
+      cardWait.append(top, meta);
+      stBox.append(cardWait);
+    } else if (idNom || idDdn || droits.length) {
       const concorde = idDdn && ddnPas ? idDdn === ddnPas : null;
       const cardId = document.createElement('div');
       cardId.className = 'st-card-id' + (concorde === false ? ' err' : '');
@@ -3543,6 +3592,26 @@
       boxIk.className = 'info';
       boxIk.textContent = `IK Somelog : ${ikPas}`;
       stBox.append(boxIk);
+    }
+
+    // Alerte dédiée Quota 20 SNP/semaine atteint -> retrait SNP + choix favori adapté
+    if (st?.quotaSnp) {
+      const bSnp = document.createElement('div');
+      bSnp.className = 'blocage';
+      bSnp.append(Object.assign(document.createElement('div'), {
+        textContent: 'Quota 20 SNP/semaine atteint (auto SNP coupé)',
+        style: 'font-weight:700',
+      }));
+      const rowSnp = document.createElement('div');
+      rowSnp.className = 'ligne-btn';
+      if (st.surActes) {
+        rowSnp.append(creerBtn('Retirer SNP', 'btn-red', () => envoyerCmdStellair('retirer_snp')));
+      } else {
+        rowSnp.append(creerBtn('← Retour aux actes', 'btn-warn', () => envoyerCmdStellair('retour_actes_snp')));
+      }
+      rowSnp.append(creerBtn('Cockpit', 'btn-sec', () => ouvrirPopupStellair(true)));
+      bSnp.append(rowSnp);
+      stBox.append(bSnp);
     }
 
     // Bandeau discret si mode favori auto actif (enchaînement consult)
@@ -3627,9 +3696,9 @@
         stBox.append(creerBtn('Suivant (Actes)', 'btn-ok', () => envoyerCmdStellair('suivant_actes')));
       }
 
-      // Statut SumUp Solo temps réel (jamais affiché sur un patient à 0 € / C2S sauf paiement déjà en attente)
+      // Statut SumUp Solo temps réel (jamais affiché sur un patient à 0 € / C2S ou un ancien patient Stellair sauf paiement en attente)
       const patientGratuit = st.resume?.patient === '0,00 €' && !(st.cb > 0);
-      if (apiSumupOn && st.sumupConnecte && (!patientGratuit || su.statut === 'attente')) {
+      if (apiSumupOn && st.sumupConnecte && (!patientGratuit && !ancienPatientStellair || su.statut === 'attente')) {
         if (su.statut === 'attente') {
           const bAtt = document.createElement('div');
           bAtt.className = 'st-sumup-wait';
@@ -3885,7 +3954,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.25';
+    verSpan.textContent = 'v2.26';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -3932,7 +4001,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.25';
+    bulleMob.title = 'Copilote V2.26';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
