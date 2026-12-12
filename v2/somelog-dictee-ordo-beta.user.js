@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.11
+// @version      0.12
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -1380,7 +1380,7 @@
     if (!extraits.length) return false;
     const textesDossier = [
       ...[...document.querySelectorAll('textarea')].filter((t) => !estUI(t)).map((t) => simple(t.value || '')),
-      simple(document.body?.innerText || ''),
+      simple(document.body?.textContent || ''),
     ].join(' ');
     return extraits.some((ext) => textesDossier.includes(ext));
   }

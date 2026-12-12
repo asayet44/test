@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog & Stellair — Sonde Diagnostic
 // @namespace    copilote-somelog-v2
-// @version      2.4
+// @version      2.5
 // @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) + chrono de consultation par phase (Examen, Ordo, Dictée, FSE, Validation) pour Somelog Copilote V2 + Stellair V2. Export JSON prêt à analyser.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
@@ -41,7 +41,7 @@
   };
 
   const propre = (t) => (t || '').replace(/\s+/g, ' ').trim();
-  const present = (re) => re.test(document.body?.innerText || '');
+  const present = (re) => re.test(document.body?.textContent || '');
 
   // Empreinte courte non réversible (pour regrouper les événements d'une même fiche sans stocker d'identité)
   function empreinte(t) {
@@ -178,7 +178,7 @@
 
   function estSurFicheSomelog() {
     if ([...document.querySelectorAll('textarea')].some((ta) => (ta.placeholder || '').startsWith('Commentaire') && estVisible(ta))) return true;
-    if (/Rappeler\s+le\s+patient/i.test(document.body?.innerText || '')) return true;
+    if (/Rappeler\s+le\s+patient/i.test(document.body?.textContent || '')) return true;
     if (document.getElementById('copilote-bilan-inline')) return true;
     return Boolean(trouverEmpreintePatientSomelog());
   }

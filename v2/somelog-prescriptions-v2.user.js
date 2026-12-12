@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Prescriptions intelligentes (auto-apprentissage)
 // @namespace    copilote-prescriptions-v2
-// @version      2.7
+// @version      2.8
 // @description  Apprend automatiquement tes prescriptions (sans aucune donnée patient) selon tranche d'âge (nourrisson/enfant/adulte) + motif d'appel Somelog + diagnostic, et les suggère en 1 clic sur le côté.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -231,7 +231,7 @@
   }
 
   function lireContextePatient() {
-    const texte = document.body?.innerText || '';
+    const texte = document.body?.textContent || '';
     const info = parserLigneMotif(texte) || { tranche: 'adulte', ageLabel: '', ageAns: 30, motifs: [] };
     const allergie = detecterAllergie(texte);
     return { ...info, allergie, signature: `${info.tranche}|${info.ageLabel}|${info.motifs.join('/')}` };

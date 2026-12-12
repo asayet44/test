@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.29
+// @version      2.30
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -65,9 +65,26 @@
   const eur = (n) => (Number.isFinite(n) ? n.toFixed(2).replace('.', ',') + ' €' : '?');
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
   const estCopilote = (e) => !!e?.closest?.('[id^="copilote-"], [id^="cp-"], [id^="sr-"]');
-  const parTexte = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
-    (e) => texteDirect(e) === t && !estCopilote(e) && !e.closest('.cssALPAllergieTD')
-  );
+  const parTexte = (t, racine = document) => {
+    const root = racine === document ? (document.body || document.documentElement) : racine;
+    if (!root) return [];
+    const out = [];
+    const vus = new Set();
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (!n.nodeValue || !n.nodeValue.includes(t)) continue;
+      const el = n.parentElement;
+      if (!el || vus.has(el)) continue;
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'OPTION') continue;
+      if (texteDirect(el) === t && !estCopilote(el) && !el.closest('.cssALPAllergieTD')) {
+        vus.add(el);
+        out.push(el);
+      }
+    }
+    return out;
+  };
   const cliquable = (el) => el?.closest('[onclick], a, button, label') || el;
 
   function setValue(el, v) {
@@ -1793,18 +1810,20 @@
   }
 
   const estSurFileR = () => {
-    const t = document.body?.innerText || '';
+    const t = document.body?.textContent || '';
     return /\bR[eé]gulations\b/.test(t) && /\bRappels conseils\b/.test(t) && /\bR[eé]sultats\b/.test(t);
   };
   const aComptabilitePAS = () => [...document.querySelectorAll('.cssModePaiement')].some((e) => !estCopilote(e) && estVisibleEl(e));
   const aZoneRappelPatient = () => {
-    const t = document.body?.innerText || '';
+    const t = document.body?.textContent || '';
     return /Rappeler\s+le\s+patient/i.test(t) && /Note\s+perso/i.test(t);
   };
 
   function barre5IconesRegul() {
-    const conteneurs = [...document.querySelectorAll('tr, div, table')].filter((c) => !estCopilote(c) && estVisibleEl(c));
+    const conteneurs = document.querySelectorAll('tr, div, table');
     for (const c of conteneurs) {
+      if (c.children.length < 5 || c.children.length > 8) continue;
+      if (estCopilote(c) || !estVisibleEl(c)) continue;
       const enfants = [...c.children].filter((ch) => estVisibleEl(ch));
       if (enfants.length !== 5) continue;
       const rects = enfants.map((ch) => ch.getBoundingClientRect());
@@ -4140,7 +4159,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.29';
+    verSpan.textContent = 'v2.30';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4200,7 +4219,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.29';
+    bulleMob.title = 'Copilote V2.30';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -4245,7 +4264,8 @@
     }, true);
   }
 
-  // 3. Suivi des clics manuels (liens PDF bilans, file R/V/C, onglets, Hospit, Compta, Diag)
+  // 3. Suivi des clics manuels — 100 % léger (< 0,1 ms synchrone, zéro innerText/reflow sur clic)
+  let timerClicMaj = null;
   document.addEventListener('click', (e) => {
     if (!e.isTrusted || estCopilote(e.target)) return;
     // Tout clic sur un lien .pdf (ex. BATTOY_Yazid.pdf dans l'épingle) arme le bypass d'Impression Mac pour lire le PDF à l'écran !
@@ -4253,28 +4273,27 @@
     if (lienPdfClique && /\.pdf\b/i.test((lienPdfClique.textContent || '') + ' ' + (lienPdfClique.getAttribute('href') || '') + ' ' + (lienPdfClique.getAttribute('onclick') || ''))) {
       armerBypassImpressionPdf(9000);
     }
-    if (estSurFileR()) {
+    // Détection file R uniquement si la barre de filtre File R est affichée (test O(1) par ID)
+    if (document.getElementById('copilote-file-r')) {
       const ligne = lignesFileR().find((x) => x.el.contains(e.target));
       if (ligne) {
         regulEtat.dernierNomFile = ligne.nom;
         regulEtat.forceManuel = false;
         fixerModeRegul(true, false);
       }
-    } else if (/^Visites|^Consultations/i.test(document.body?.innerText || '')) {
-      regulEtat.forceManuel = false;
-      fixerModeRegul(false, false);
     }
-    const t = propre(e.target.textContent);
-    if (['ATCD', 'EXAM', 'CAT'].includes(t) && !e.target.children.length) {
+    const t = e.target.children.length === 0 ? propre(e.target.textContent) : '';
+    if (['ATCD', 'EXAM', 'CAT'].includes(t)) {
       etat.dernierOnglet = t;
     }
     // Déclenche DC PDS (100 €) + TP (Autres) UNIQUEMENT sur clic exact du bouton diagnostic « Décès (certificat) » entre 20h et 8h
     const cibleDiag = e.target.closest('[onclick], button, a');
-    const txtCible = cibleDiag ? propre(cibleDiag.textContent) : (e.target.children.length === 0 ? t : '');
-    if (txtCible && estDiagDeces(txtCible) && estHorairePdsNuit() && !etat.dcPdsApplique) {
+    const txtCible = cibleDiag ? propre(cibleDiag.textContent) : t;
+    if (txtCible && txtCible.length < 40 && estDiagDeces(txtCible) && estHorairePdsNuit() && !etat.dcPdsApplique) {
       setTimeout(() => { enFileServeur(() => appliquerCotationDecesPds(true)); }, 700);
     }
-    setTimeout(() => { verifierChangementFiche(); majUI(); }, 250);
+    clearTimeout(timerClicMaj);
+    timerClicMaj = setTimeout(() => { verifierChangementFiche(); majUI(); }, 300);
   }, true);
 
   // 4. Serveur local dictée Mac (127.0.0.1:8914/diagnostic + /dictee) — inactif sur mobile Android
@@ -4347,7 +4366,7 @@
     }
 
     // Garde le bandeau visible sur les 5 onglets de la fiche ((i), épingle bilans, observ, identité, crayon) en Consult comme en Régul
-    const present = Boolean(commVis || barre5IconesRegul());
+    const present = surFiche;
     const ui = document.getElementById('copilote-pas');
     if (present && !ui) {
       etat = nouvelEtat();
