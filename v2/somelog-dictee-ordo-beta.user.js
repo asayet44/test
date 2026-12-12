@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.6
-// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), applique Antibioclic selon âge et poids, et prescrit tout seul dans Vidal (mode Poso) avec les sélecteurs DOM Somelog éprouvés.
+// @version      0.7
+// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -131,15 +131,21 @@
   let dernierPatientCle = '';
 
   function clePatientSomelog() {
-    const m = (document.body?.innerText || '').match(/\(\d{2}\/\d{2}\/\d{4}\)/);
-    return m ? m[0] : '';
+    const t = document.body?.innerText || '';
+    const mDdn = t.match(/\(\d{2}\/\d{2}\/\d{4}\)/);
+    const mAge = t.match(/\b[MFH]\s+\d+\s*(?:a|m|j)[^\n(]{0,12}/i);
+    return `${mDdn ? mDdn[0] : ''}|${mAge ? propre(mAge[0]) : ''}`.replace(/^\|$/, '');
   }
 
   function verifierChangementPatient() {
     const c = clePatientSomelog();
     if (c && dernierPatientCle && c !== dernierPatientCle) {
       poidsDicteKg = null;
+      itemsFile = [];
       if (inpPoidsEl) inpPoidsEl.value = '';
+      if (taEl) taEl.value = '';
+      if (panneauEl) panneauEl.hidden = true;
+      rendreUI();
     }
     if (c) dernierPatientCle = c;
   }
@@ -1307,13 +1313,21 @@
     return true;
   }
 
-  async function executerFile() {
+  async function executerFile(patientAttendu = '') {
     if (fileEnCours) return;
+    const cible = patientAttendu || clePatientSomelog();
     fileEnCours = true;
     rendreUI();
     try {
       for (const it of itemsFile) {
         if (it.statut === 'ok' || it.statut === 'allergie') continue;
+        // Verrou sécurité : abandon immédiat si le dossier patient ouvert a changé
+        const actuel = clePatientSomelog();
+        if (cible && actuel && actuel !== cible) {
+          it.statut = 'erreur';
+          it.msg = 'Arrêt sécurité : changement de patient détecté';
+          break;
+        }
         await prescrireUnItem(it);
       }
     } finally {
@@ -1324,12 +1338,41 @@
 
   /* =========================================================================
      RÉCEPTION TEMPS RÉEL DU LANCEUR MAC (--ordo -> 127.0.0.1:8914/dictee)
-     + ÉCOUTE DISCRÈTE DES DICTÉES COLLÉES DANS EXAM
+     VERROU ANTI-AUTRE-PATIENT :
+       1) ID mémorisé globalement (GM_setValue + localStorage, tous onglets)
+       2) Dictée fraîche uniquement (age <= 15 s)
+       3) Texte EXAM/CAT de la dictée présent dans CE dossier Somelog
+       4) Même patient avant ET pendant toute la prescription
      ========================================================================= */
   const estMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-  let dernierIdMacOrdo = Number(sessionStorage.getItem('cp-beta-ordo-mac-id') || 0);
+  const CLE_DERNIER_ID = 'cp-beta-ordo-mac-id-global';
+  const lireDernierIdGlobal = () => {
+    let gm = 0;
+    try { gm = Number(GM_getValue(CLE_DERNIER_ID, 0) || 0); } catch { /* */ }
+    let ls = 0;
+    try { ls = Number(localStorage.getItem(CLE_DERNIER_ID) || 0); } catch { /* */ }
+    return Math.max(gm, ls);
+  };
+  const sauverDernierIdGlobal = (id) => {
+    try { GM_setValue(CLE_DERNIER_ID, id); } catch { /* */ }
+    try { localStorage.setItem(CLE_DERNIER_ID, String(id)); } catch { /* */ }
+  };
+
+  function dicteeCorrespondAuDossier(d) {
+    const extraits = [d.examen, d.cat]
+      .map((s) => simple(s || '').slice(0, 28))
+      .filter((s) => s.length >= 12);
+    if (!extraits.length) return false;
+    const textesDossier = [
+      ...[...document.querySelectorAll('textarea')].filter((t) => !estUI(t)).map((t) => simple(t.value || '')),
+      simple(document.body?.innerText || ''),
+    ].join(' ');
+    return extraits.some((ext) => textesDossier.includes(ext));
+  }
+
   let pontMacOk = false;
   setInterval(() => {
+    verifierChangementPatient();
     if (estMobile() || document.hidden || typeof GM_xmlhttpRequest !== 'function') return;
     GM_xmlhttpRequest({
       method: 'GET',
@@ -1342,10 +1385,24 @@
         if (!pontMacOk) { pontMacOk = true; rendreUI(); }
         let d;
         try { d = JSON.parse(r.responseText); } catch { return; }
-        if (!d || !d.id || d.id === dernierIdMacOrdo) return;
+        if (!d || !d.id) return;
+        const dejaVu = lireDernierIdGlobal();
+        if (d.id <= dejaVu) return;
         if (!Array.isArray(d.ordonnance) || !d.ordonnance.length) return;
-        dernierIdMacOrdo = d.id;
-        try { sessionStorage.setItem('cp-beta-ordo-mac-id', String(d.id)); } catch { /* */ }
+
+        // Ignore définitivement toute dictée ancienne (> 15 s) pour ne JAMAIS prescrire à posteriori sur un autre patient
+        if (Number.isFinite(d.age) && d.age > 15) {
+          sauverDernierIdGlobal(d.id);
+          return;
+        }
+        // Exige un dossier patient réellement ouvert (pas la liste d'attente)
+        const patientAuDepart = clePatientSomelog();
+        if (!patientAuDepart) return;
+
+        // Vérifie que la dictée correspond bien à CE dossier (texte collé dans EXAM/CAT)
+        if (!dicteeCorrespondAuDossier(d)) return;
+
+        sauverDernierIdGlobal(d.id);
         if (Number.isFinite(Number(d.poids_kg)) && Number(d.poids_kg) >= 2) {
           poidsDicteKg = Number(d.poids_kg);
           if (inpPoidsEl) inpPoidsEl.value = String(poidsDicteKg);
@@ -1356,16 +1413,19 @@
         const meds = extraireBlocOrdonnance(texteOrdo, ctxDiag);
         if (!meds.length) return;
         chargerMedsDansFile(meds, true);
-        // Auto-lance si dictée fraîche (<= 35 s), après que Copilote V2 ait terminé EXAM + CAT + Diagnostics
-        if (lireCfg().lancerAutoApresDictee && (!Number.isFinite(d.age) || d.age <= 35)) {
+
+        if (lireCfg().lancerAutoApresDictee) {
           setTimeout(async () => {
+            // Re-vérifie que le MÊME patient est toujours ouvert avant d'appuyer sur Vidal
+            if (clePatientSomelog() !== patientAuDepart) return;
             await attendreServeurLibre(6000);
-            executerFile();
-          }, 2400);
+            if (clePatientSomelog() !== patientAuDepart) return;
+            executerFile(patientAuDepart);
+          }, 2200);
         }
       },
     });
-  }, 1500);
+  }, 1200);
 
   let dernierTexteDetecte = '';
   document.addEventListener('input', (e) => {
