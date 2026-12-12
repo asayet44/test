@@ -78,7 +78,14 @@
     .card-title { font-weight: 700; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .card-time { font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .card-prev { font-size: 11.5px; color: #475569; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
+    .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+    .card-pay {
+      font-size: 11px; font-weight: 600; color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe;
+      border-radius: 5px; padding: 1px 6px; display: inline-flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .card-pay.du { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    .card-pay.tp { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
     .tag {
       font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
       border: 1px solid var(--amber-bd); background: var(--amber-bg); color: var(--amber-tx);
@@ -91,7 +98,7 @@
     .mini-copy:hover { border-color: var(--green); background: var(--green-soft); }
 
     /* Editor */
-    .ed { display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; gap: 9px; }
+    .ed { display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; gap: 8px; }
     .ed-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .inp-repere {
       flex: 1; min-width: 180px; border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px;
@@ -99,6 +106,29 @@
     }
     .inp-repere:focus { border-color: var(--green); }
     .save-ind { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+
+    /* Paiement bar */
+    .pay-bar {
+      background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .pay-lbl { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-right: 2px; }
+    .pay-modes { display: flex; gap: 4px; flex-wrap: wrap; }
+    .pbtn {
+      border: 1px solid var(--border); background: #f8fafc; color: #334155;
+      border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .pbtn:hover { border-color: #94a3b8; }
+    .pbtn.act { background: var(--green); border-color: var(--green); color: #fff; }
+    .pbtn.act.du { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .pay-inp, .pay-sel {
+      border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; background: #fff;
+      font: inherit; font-size: 12px; color: var(--text); outline: none;
+    }
+    .pay-inp:focus, .pay-sel:focus { border-color: var(--green); }
+    .pay-inp.actes { width: 115px; }
+    .pay-inp.montant { width: 82px; text-align: right; font-variant-numeric: tabular-nums; }
+    .pay-note { flex: 1; min-width: 110px; }
 
     .area-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; background: #fff; border: 1.5px solid var(--border); border-radius: 9px; overflow: hidden; }
     .area-wrap:focus-within { border-color: var(--green); }
@@ -169,6 +199,33 @@
           <span class="save-ind" id="saveInd">100 % local · auto-sauvegardé</span>
         </div>
 
+        <div class="pay-bar">
+          <span class="pay-lbl">Paiement</span>
+          <div class="pay-modes" id="payModes">
+            <button type="button" class="pbtn" data-m="70% + CB">70% + CB</button>
+            <button type="button" class="pbtn" data-m="CB">CB</button>
+            <button type="button" class="pbtn" data-m="TP 100%">TP 100%</button>
+            <button type="button" class="pbtn" data-m="ESP">ESP</button>
+            <button type="button" class="pbtn" data-m="CHQ">CHQ</button>
+            <button type="button" class="pbtn" data-m="DÛ">DÛ</button>
+          </div>
+          <select class="pay-sel" id="selTpMotif" title="Motif tiers payant">
+            <option value="">Motif TP…</option>
+            <option value="AMO">AMO</option>
+            <option value="C2S">C2S</option>
+            <option value="ALD">ALD</option>
+            <option value="AT">AT</option>
+            <option value="AME">AME</option>
+            <option value="MAT">Maternité</option>
+            <option value="EXO">Exonération</option>
+            <option value="AMO+AMC">AMO + AMC</option>
+            <option value="Autres">Autres</option>
+          </select>
+          <input type="text" class="pay-inp actes" id="inpActes" placeholder="Actes (G, MEG…)" />
+          <input type="text" class="pay-inp montant" id="inpMontant" placeholder="Montant €" />
+          <input type="text" class="pay-inp pay-note" id="inpPayNote" placeholder="Note paiement…" />
+        </div>
+
         <div class="area-wrap">
           <textarea id="txtCr" placeholder="Dicte ou colle ton CR ici…&#10;&#10;Astuce : si tu utilises le format EXAMEN : / CONDUITE À TENIR : / DIAGNOSTIC :, un seul collage dans EXAM sur Somelog répartit tout automatiquement via Copilote V2."></textarea>
           <div class="area-bar">
@@ -200,6 +257,10 @@
       const searchEl = $('search');
       const inpRepere = $('inpRepere');
       const txtCr = $('txtCr');
+      const selTpMotif = $('selTpMotif');
+      const inpActes = $('inpActes');
+      const inpMontant = $('inpMontant');
+      const inpPayNote = $('inpPayNote');
       const chipsEl = $('chips');
       const saveInd = $('saveInd');
       const btnCopyAll = $('btnCopyAll');
@@ -278,6 +339,7 @@
           updatedAt: Date.now(),
           repere: '',
           texte: '',
+          paiement: { mode: '', motif: '', actes: '', montant: '', note: '' },
           colle: false,
         };
         notes.unshift(n);
@@ -286,6 +348,27 @@
         sauver();
         rendre();
         txtCr.focus();
+      }
+
+      function assurerPaiement(n) {
+        if (!n.paiement || typeof n.paiement !== 'object') {
+          n.paiement = { mode: '', motif: '', actes: '', montant: '', note: '' };
+        }
+        return n.paiement;
+      }
+
+      function resumePaiement(n) {
+        const p = n?.paiement;
+        if (!p) return '';
+        const mt = (p.montant || '').trim();
+        const mtFmt = mt ? (mt.includes('€') ? mt : `${mt} €`) : '';
+        return [
+          p.mode,
+          p.motif ? `(${p.motif})` : '',
+          mtFmt,
+          (p.actes || '').trim(),
+          (p.note || '').trim(),
+        ].filter(Boolean).join(' · ');
       }
 
       function noteCourante() {
@@ -336,7 +419,7 @@
         const visibles = notes.filter((n) => {
           if (filtre === 'attente' && n.colle) return false;
           if (filtre === 'colles' && !n.colle) return false;
-          if (q && !(n.repere + ' ' + n.texte).toLowerCase().includes(q)) return false;
+          if (q && !(n.repere + ' ' + n.texte + ' ' + resumePaiement(n)).toLowerCase().includes(q)) return false;
           return true;
         });
 
@@ -368,6 +451,15 @@
           prev.className = 'card-prev';
           prev.textContent = (n.texte || '').trim() || '(vide)';
 
+          const payStr = resumePaiement(n);
+          let payEl = null;
+          if (payStr) {
+            payEl = document.createElement('div');
+            const m = n.paiement?.mode || '';
+            payEl.className = 'card-pay' + (m === 'DÛ' ? ' du' : m === 'TP 100%' ? ' tp' : '');
+            payEl.textContent = payStr;
+          }
+
           const foot = document.createElement('div');
           foot.className = 'card-foot';
           const tag = document.createElement('span');
@@ -388,9 +480,24 @@
             }
           };
           foot.append(tag, bCp);
-          card.append(top, prev, foot);
+          card.append(top, prev);
+          if (payEl) card.append(payEl);
+          card.append(foot);
           listEl.appendChild(card);
         }
+      }
+
+      function rendrePaiementEditeur(n) {
+        const p = assurerPaiement(n);
+        document.querySelectorAll('#payModes .pbtn').forEach((b) => {
+          const actif = b.dataset.m === p.mode;
+          b.classList.toggle('act', actif);
+          b.classList.toggle('du', actif && p.mode === 'DÛ');
+        });
+        selTpMotif.value = p.motif || '';
+        inpActes.value = p.actes || '';
+        inpMontant.value = p.montant || '';
+        inpPayNote.value = p.note || '';
       }
 
       function rendre() {
@@ -399,9 +506,45 @@
         const n = noteCourante();
         inpRepere.value = n.repere || '';
         txtCr.value = n.texte || '';
+        rendrePaiementEditeur(n);
         majInfosEditeur(n);
         rendreListe();
       }
+
+      document.querySelectorAll('#payModes .pbtn').forEach((b) => {
+        b.onclick = () => {
+          const n = noteCourante();
+          if (!n) return;
+          const p = assurerPaiement(n);
+          p.mode = p.mode === b.dataset.m ? '' : b.dataset.m;
+          if (p.mode === '70% + CB' && !p.motif) p.motif = 'AMO';
+          n.updatedAt = Date.now();
+          sauver();
+          rendrePaiementEditeur(n);
+          rendreListe();
+        };
+      });
+      const majChampPay = (cle, el) => {
+        el.addEventListener('input', () => {
+          const n = noteCourante();
+          if (!n) return;
+          assurerPaiement(n)[cle] = el.value;
+          n.updatedAt = Date.now();
+          sauver();
+          rendreListe();
+        });
+      };
+      selTpMotif.addEventListener('change', () => {
+        const n = noteCourante();
+        if (!n) return;
+        assurerPaiement(n).motif = selTpMotif.value;
+        n.updatedAt = Date.now();
+        sauver();
+        rendreListe();
+      });
+      majChampPay('actes', inpActes);
+      majChampPay('montant', inpMontant);
+      majChampPay('note', inpPayNote);
 
       inpRepere.addEventListener('input', () => {
         const n = noteCourante();
@@ -487,11 +630,15 @@
       };
 
       $('btnExport').onclick = () => {
-        const contenu = notes.map((n) => [
-          `=== ${dateCourte(n.createdAt)} | ${titreNote(n)} | ${n.colle ? 'COLLÉ' : 'À COLLER'} ===`,
-          (n.texte || '').trim(),
-          '',
-        ].join('\n')).join('\n');
+        const contenu = notes.map((n) => {
+          const pay = resumePaiement(n);
+          return [
+            `=== ${dateCourte(n.createdAt)} | ${titreNote(n)} | ${n.colle ? 'COLLÉ' : 'À COLLER'} ===`,
+            pay ? `PAIEMENT : ${pay}` : '',
+            (n.texte || '').trim(),
+            '',
+          ].filter((l, i) => i !== 1 || l).join('\n');
+        }).join('\n');
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([contenu], { type: 'text/plain;charset=utf-8' }));
         a.download = `bloc-cr-somelog-${new Date().toISOString().slice(0, 10)}.txt`;
