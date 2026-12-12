@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.25
-// @description  FSE Stellair rapide (couleur #2e9678, gestion quota 20 SNP/semaine, nom patient propre sans badge ALD/C2S, reset nouveau dossier Somelog, fix bénéficiaire/ADRi/sécurisation, mode autonome PAS off, pont Bloc CR).
+// @version      2.26
+// @description  FSE Stellair rapide (couleur #2e9678, reprise auto en 1 clic depuis mode Manuel, validation Stellair jamais bloquée si autre patient ouvert dans Somelog, quota 20 SNP/sem, fix bénéficiaire/ADRi, mode PAS off, pont Bloc CR).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @match        file:///*/bloc-cr.html*
@@ -1880,7 +1880,15 @@
     if (matches.length > 1) {
       return { ok: false, raison: `Plusieurs patients nés le ${ddnCible} (jumeaux ?) : choisis à la main` };
     }
-    return { ok: false, raison: `Aucun patient né le ${ddnCible} sur la carte (fiche Somelog différente ?)` };
+    // Même si Somelog est sur un autre patient : s'il n'y a qu'un seul bénéficiaire sur la carte, on le prend sans bloquer !
+    if (benefs.length === 1) {
+      ddnActuelle = benefs[0].ddn || '';
+      if (benefs[0].nom) nomActuel = benefs[0].nom;
+      noter({ ddn: ddnActuelle, identite: nomActuel });
+      await cliquerBeneficiaire(benefs[0], manuel);
+      return { ok: true, ddn: ddnActuelle, nom: nomActuel };
+    }
+    return { ok: false, raison: `Plusieurs bénéficiaires (aucun né le ${ddnCible}) : clique le bon patient puis Reprendre FSE` };
   }
 
   const ETAPES = [
@@ -1888,10 +1896,11 @@
       nom: 'carte',
       detecte: () => {
         if (!trouverBoutonLireCV() || resume.validee || modaleOuverte()) return false;
-        if (estDansEtapeFSE()) return false;
+        if (estDansWizardFSE()) return false;
         const id = lireIdentitePatient();
         const ddnPas = lireDdnSomelogActive();
-        if (present('Feuille de soins électronique') && present('Créer') && id.ddn && (!ddnPas || id.ddn === ddnPas)) return false;
+        // Si on a cliqué FSE directement sur Stellair (ignorerSomelog) ou même patient, ne jamais relire la CV quand Créer est déjà là
+        if (present('Feuille de soins électronique') && present('Créer') && id.ddn && (flux?.ignorerSomelog || !ddnPas || id.ddn === ddnPas)) return false;
         return true;
       },
       action: async () => {
@@ -2250,47 +2259,50 @@
     afficher(`En pause : ${propreMsg}`);
   }
   function reprendre(ignorerSomelog = true) {
-    if (!flux) return demarrer(true, false, false);
+    if (!flux) return demarrer(true, false, false, ignorerSomelog);
     flux.pause = false;
     flux.manuel = false;
     if (ignorerSomelog) flux.ignorerSomelog = true;
+    flux.retries = {};
     flux.debut = Date.now();
     activite = Date.now();
     miroir = false;
     bloqueeRaison = '';
+    if (present('Rechercher un favori') && (totalActes() || 0) > 0) forcerSuivantActes = true;
     sauterPagesAvantActuelle();
     sauver();
-    afficher('Reprise FSE…');
+    afficher('Reprise auto FSE…');
+    Promise.resolve().then(() => tick(true));
   }
 
   // Bouton FSE unique et intelligent :
+  // - depuisStellair = true (clic direct sur le panneau Stellair) : ne bloque/n'annule JAMAIS parce que Somelog est sur un autre patient !
   // - Ne JAMAIS annuler/réinitialiser une FSE déjà ouverte en cours (prise en charge, actes, mutuelle, récap, sécu) ou en pause !
-  // - Si une FSE précédente est terminée OU si un nouveau patient Somelog est ouvert hors FSE en cours -> reset propre + lecture CV.
-  // - En mode autonome (PAS off) ou si Somelog est absent -> fonctionne en auto et en manuel sans jamais bloquer sur Somelog.
-  function demarrer(ici = false, manuel = false, forcerNouvelle = false) {
-    const lieSomelog = lireCfg().lienSomelog !== false;
-    pasDdnActive = lieSomelog ? lireDdnSomelogActive() : '';
+  // - Si une FSE précédente est terminée -> reset propre + lecture CV.
+  function demarrer(ici = false, manuel = false, forcerNouvelle = false, depuisStellair = false) {
+    const lieSomelog = lireCfg().lienSomelog !== false && !depuisStellair;
+    pasDdnActive = lireCfg().lienSomelog !== false ? lireDdnSomelogActive() : '';
     const idDom = lireIdentitePatient();
     const ddnSurPage = idDom.ddn || ddnActuelle || resume.ddn || '';
-    const dansFseEnCours = estDansEtapeFSE();
+    const dansFseEnCours = estDansWizardFSE();
     const fseDejaFinie = Boolean(resume.validee || resume.pret || (ddnTerminee && ddnSurPage === ddnTerminee));
     const autrePatientSomelog = Boolean(lieSomelog && pasDdnActive && !dansFseEnCours && (
       (ddnSurPage && ddnSurPage !== pasDdnActive)
       || (ddnTerminee && ddnTerminee !== pasDdnActive)
     ));
 
-    // Si une FSE est en pause (non terminée), Reprendre/FSE reprend toujours sans jamais l'annuler
-    if (!manuel && !forcerNouvelle && !fseDejaFinie && flux && flux.pause) {
+    // Si une FSE est en pause ou en mode manuel (non terminée), Reprendre/FSE reprend toujours en auto sans jamais l'annuler
+    if (!manuel && !forcerNouvelle && !fseDejaFinie && flux && (flux.pause || flux.manuel)) {
       return reprendre(true);
     }
 
-    // Ne lance une nouvelle FSE (reset + CV) que si demandé explicitement, ou FSE précédente finie, ou discordance hors FSE en cours
+    // Ne lance une nouvelle FSE (reset + CV) que si demandé explicitement, ou FSE précédente finie, ou discordance depuis Somelog hors FSE en cours
     const doitNouvelleFse = !manuel && !dansFseEnCours && (forcerNouvelle || fseDejaFinie || (autrePatientSomelog && !ici));
 
     if (doitNouvelleFse) {
       ddnTerminee = '';
       resetPatientStellair(false);
-      flux = { debut: Date.now(), faits: [], manuel: false };
+      flux = { debut: Date.now(), faits: [], manuel: false, ignorerSomelog: Boolean(depuisStellair || lireCfg().lienSomelog === false) };
       activite = Date.now();
       sauver();
       if (!trouverBoutonLireCV() && !lignesBeneficiaires().length) {
@@ -2301,16 +2313,19 @@
       return;
     }
 
+    const ignorerSomelog = Boolean(depuisStellair || !lieSomelog || dansFseEnCours || ici);
+    // Crée flux avant findIndex pour que ETAPES[0] voie flux.ignorerSomelog
+    flux = {
+      debut: Date.now(),
+      faits: [],
+      manuel,
+      ignorerSomelog,
+    };
     const idxCourant = ETAPES.findIndex((e) => e.detecte());
     const surEtapeInterne = !manuel && (dansFseEnCours || idxCourant >= 1);
     const surPageInterne = !manuel && (ici || surEtapeInterne);
-
-    flux = {
-      debut: Date.now(),
-      faits: manuel ? [...TOUTES_SAUF_FIN] : (idxCourant >= 1 ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []),
-      manuel,
-      ignorerSomelog: Boolean(!lieSomelog || dansFseEnCours || ici),
-    };
+    flux.faits = manuel ? [...TOUTES_SAUF_FIN] : (idxCourant >= 1 ? ETAPES.slice(0, idxCourant).map((e) => e.nom) : []);
+    if (!manuel && present('Rechercher un favori') && (totalActes() || 0) > 0) forcerSuivantActes = true;
     const mNow = lireMotifs();
     if (mNow || !surPageInterne) motifActuel = mNow;
     if (idDom.ddn || !surPageInterne) ddnActuelle = idDom.ddn;
@@ -2859,21 +2874,22 @@
       body.append(bSnp);
     }
 
-    // Boutons principaux : juste FSE (intelligent) + petit Manuel (sans emoji), ou Pause / Stop
-    if (!flux || flux.pause) {
+    // Boutons principaux : FSE / Manuel, ou Reprendre auto (en pause ou en mode Manuel) / Pause + Stop
+    if (!flux || flux.pause || flux.manuel) {
       const rowMain = document.createElement('div');
       rowMain.style.cssText = 'display:flex;gap:5px;align-items:stretch';
+      const labelMain = flux?.manuel ? 'Reprendre auto' : flux?.pause ? 'Reprendre FSE' : 'FSE';
       const bFse = bouton(
-        flux?.pause ? 'Reprendre FSE' : 'FSE',
+        labelMain,
         st('#2e9678', '#fff', 'flex:2;padding:9px 8px;font-size:13px;font-weight:700'),
-        () => (flux?.pause ? reprendre(true) : demarrer(estDansEtapeFSE(), false)),
+        () => (flux && (flux.pause || flux.manuel) ? reprendre(true) : demarrer(estDansEtapeFSE(), false, false, true)),
       );
       const bMan = bouton(
-        flux?.pause ? 'Stop' : 'Manuel',
-        flux?.pause
+        flux ? 'Stop' : 'Manuel',
+        flux
           ? 'flex:1;padding:6px 5px;border:1px solid #e11d48;border-radius:7px;background:#fff;color:#be123c;font-size:11px;font-weight:600;cursor:pointer'
           : 'flex:1;padding:6px 5px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#475569;font-size:11px;font-weight:600;cursor:pointer',
-        () => (flux?.pause ? terminer('Arrêté') : demarrer(true, true)),
+        () => (flux ? terminer('Arrêté') : demarrer(true, true, false, true)),
       );
       rowMain.append(bFse, bMan);
       body.append(rowMain);

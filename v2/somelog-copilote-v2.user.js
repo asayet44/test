@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.26
+// @version      2.27
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -3641,13 +3641,14 @@
       stBox.append(bBlq);
     }
 
-    // Commande principale : bouton unique FSE (intelligent : reprend là où ça a bloqué) + petit Manuel
-    if (!st?.enCours || st.enPause) {
+    // Commande principale : bouton unique FSE (ou Reprendre auto si en pause / mode Manuel) + petit Manuel / Stop
+    if (!st?.enCours || st.enPause || st.enManuel) {
       const row = document.createElement('div');
       row.className = 'ligne-btn';
-      const bFse = creerBtn(st?.enPause ? 'Reprendre FSE' : 'FSE', 'btn-ok', () => envoyerCmdStellair('demarrer'));
+      const labelMain = st?.enManuel ? 'Reprendre auto' : st?.enPause ? 'Reprendre FSE' : 'FSE';
+      const bFse = creerBtn(labelMain, 'btn-ok', () => envoyerCmdStellair(st?.enPause || st?.enManuel ? 'reprendre' : 'demarrer'));
       bFse.style.flex = '2';
-      const bSec = st?.enPause
+      const bSec = (st?.enPause || st?.enManuel)
         ? creerBtn('Stop', 'btn-red', () => envoyerCmdStellair('stop'))
         : creerBtn('Manuel', 'btn-sec', () => envoyerCmdStellair('demarrer_manuel'));
       bSec.style.cssText += ';flex:1;text-align:center;font-size:11px;padding:6px 5px';
@@ -3954,7 +3955,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.26';
+    verSpan.textContent = 'v2.27';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4001,7 +4002,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.26';
+    bulleMob.title = 'Copilote V2.27';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
