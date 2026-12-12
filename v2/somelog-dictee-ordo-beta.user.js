@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.5
-// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), remplace « OMA / Angine / Sinusite / PAC + antibiothérapie » par le protocole Antibioclic exact selon âge et poids (1ère int. par défaut, 2e int. si précisé), et prescrit tout seul dans Vidal (mode Poso).
+// @version      0.6
+// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), applique Antibioclic selon âge et poids, et prescrit tout seul dans Vidal (mode Poso) avec les sélecteurs DOM Somelog éprouvés.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -48,10 +48,16 @@
   const simple = (t) => propre(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[’']/g, "'").replace(/[-–—]/g, ' ').replace(/\s+/g, ' ').trim();
   const estUI = (el) => Boolean(el?.closest?.('[id^="cp-"], [id^="copilote-"], [id^="sr-"]'));
-  const estVisible = (el) => Boolean(el && el.isConnected && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
-  const cliquable = (el) => el?.closest?.('[onclick], a, button, label') || el;
+  const estVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.01
+      && (el.offsetWidth > 0 || el.offsetHeight > 0);
+  };
+  const cliquable = (el) => el?.closest?.('[onclick], button, a, label, td') || el;
+  const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
   const feuilles = (txt, racine = document) => [...racine.querySelectorAll('*')].filter(
-    (e) => !estUI(e) && estVisible(e) && propre(e.textContent) === txt && ![...e.children].some((c) => propre(c.textContent) === txt)
+    (e) => texteDirect(e) === txt && !estUI(e)
   );
 
   function serveurOccupe() {
@@ -59,6 +65,9 @@
       const prm = window.Sys?.WebForms?.PageRequestManager?.getInstance?.();
       if (prm?.get_isInAsyncPostBack?.()) return true;
     } catch { /* */ }
+    if ([...document.querySelectorAll('div, span, td, p, b, strong')].some(
+      (e) => !estUI(e) && e.children.length <= 2 && /Acc[eè]s au serveur en cours/i.test(e.textContent || '') && estVisible(e)
+    )) return true;
     return [...document.querySelectorAll('[id*="UpdateProgress"], [id*="Loading"], [class*="modalBackground"], [class*="blockUI"]')]
       .some((el) => !estUI(el) && estVisible(el));
   }
@@ -759,6 +768,9 @@
     { re: /pristinamycine|pyostacine/i, recherche: 'pyostacine', cible: 'pyostacine 500 mg cp' },
     { re: /ibuprof[eè]ne\s*400|advil\s*400/i, recherche: 'ibuprofene 400', cible: 'ibuprofene 400 mg cp' },
     { re: /ibuprof[eè]ne\s*200|advil\s*200/i, recherche: 'ibuprofene 200', cible: 'ibuprofene 200 mg cp' },
+    { re: /naprox[eè]ne.*550|apranax\s*550/i, recherche: 'naproxene', cible: 'naproxene 550 mg cp' },
+    { re: /naprox[eè]ne.*275|apranax\s*275/i, recherche: 'naproxene', cible: 'naproxene 275 mg cp' },
+    { re: /k[eé]toprof[eè]ne\s*100|bi-?prof[eé]nid/i, recherche: 'ketoprofene', cible: 'ketoprofene 100 mg cp' },
     { re: /fosfomycine|monuril/i, recherche: 'fosfomycine', cible: 'fosfomycine 3 g' },
     { re: /pivm[eé]cillinam|selexid/i, recherche: 'selexid', cible: 'selexid 200 mg' },
     { re: /furadantine|nitrofuranto/i, recherche: 'furadantine', cible: 'furadantine 50 mg gel' },
@@ -910,61 +922,97 @@
   }
 
   /* =========================================================================
-     PILOTAGE SOMELOG VIDAL — MODE BLEU « POSO » + FRÉQUENCE + DURÉE
+     PILOTAGE SOMELOG VIDAL — SÉLECTEURS DOM ÉPROUVÉS + MODE BLEU « POSO »
      ========================================================================= */
+  function selectsPharmacie() {
+    return [...document.querySelectorAll('select')].filter(
+      (s) => !estUI(s) && [...s.options].some((o) => /Sp[eé]cialit[eé]/i.test(o.text))
+    );
+  }
+
+  function zoneRecherchePharmacie() {
+    const listes = selectsPharmacie();
+    let repli = null;
+    for (let idx = listes.length - 1; idx >= 0; idx--) {
+      for (let bloc = listes[idx]?.parentElement; bloc; bloc = bloc.parentElement) {
+        const champs = [...bloc.querySelectorAll('input[type=text], input:not([type])')].filter((i) => !estUI(i));
+        const champ = champs.filter((i) => estVisible(i)).pop() || champs.pop();
+        if (!champ) continue;
+        const bouton = [...bloc.querySelectorAll('button, input[type=button], input[type=submit], a, div, span, td')]
+          .find((b) => !estUI(b) && (b.children.length === 0 || b.tagName === 'BUTTON') && propre(b.textContent || b.value) === 'Rechercher');
+        const z = { champ, bouton };
+        if (estVisible(champ)) return z;
+        if (!repli) repli = z;
+        break;
+      }
+    }
+    return repli;
+  }
+
+  function estSurCAT() {
+    const z = zoneRecherchePharmacie();
+    if (z && estVisible(z.champ)) return true;
+    return selectsPharmacie().some((s) => estVisible(s));
+  }
+
   async function allerSurCAT() {
     await attendreServeurLibre();
-    const cat = feuilles('CAT')[0];
-    if (cat) {
-      cliquable(cat).click();
-      await pause(120);
-      await attendreServeurLibre();
+    if (estSurCAT()) return true;
+
+    const candidats = feuilles('CAT');
+    const onglet = candidats.find((e) => estVisible(e)) || candidats[0];
+    if (onglet) {
+      cliquable(onglet).click();
+      await attendre(() => estSurCAT() || Boolean(zoneRecherchePharmacie()), 3500);
+      await attendreServeurLibre(3500);
+    }
+    if (estSurCAT() || zoneRecherchePharmacie()) return true;
+
+    // Si la section Pharmacie est repliée sur CAT, tente de l'ouvrir
+    const ph = feuilles('Pharmacie').find((e) => estVisible(e));
+    if (ph) {
+      cliquable(ph).click();
+      await attendre(() => estSurCAT() || Boolean(zoneRecherchePharmacie()), 2500);
     }
     return Boolean(zoneRecherchePharmacie());
   }
 
-  function zoneRecherchePharmacie() {
-    const b = feuilles('Rechercher').find((el) => {
-      for (let p = el.parentElement, i = 0; p && i < 5; p = p.parentElement, i++) {
-        if ([...p.querySelectorAll('select')].some((s) => [...s.options].some((o) => /Sp[eé]cialit[eé]/i.test(o.text)))) return true;
-      }
-      return false;
-    });
-    if (!b) return null;
-    for (let p = b.parentElement, i = 0; p && i < 5; p = p.parentElement, i++) {
-      const champ = [...p.querySelectorAll('input[type=text], input:not([type])')].find((inp) => !estUI(inp) && estVisible(inp));
-      if (champ) return { champ, bouton: b };
-    }
-    return null;
-  }
-
-  // Repère tous les blocs médicaments ajoutés (qu'ils soient en mode Matin/Midi/Soir OU en mode Poso/Fréquence)
+  // Repère tous les blocs médicaments ajoutés (en mode Matin/Midi/Soir OU en mode Poso/Fréquence)
   function blocsMedicaments() {
     const vus = new Set();
     const out = [];
-    const ancres = [...feuilles('Durée'), ...feuilles('Poso')];
-    for (const a of ancres) {
-      let b = a;
-      while (b && b !== document.body && !b.querySelector('textarea')) b = b.parentElement;
-      if (b && b !== document.body && !vus.has(b) && b.getBoundingClientRect().height < 650) {
-        vus.add(b);
-        out.push(b);
+    for (const d of feuilles('Durée')) {
+      for (let b = d.parentElement; b && b !== document.body; b = b.parentElement) {
+        const aMatin = feuilles('Matin', b).length > 0;
+        const aPoso = Boolean(trouverSelectFrequence(b) || feuilles('Poso', b).length > 0);
+        const nbSelects = b.querySelectorAll('select').length;
+        if ((aMatin || aPoso) && nbSelects >= 2 && b.getBoundingClientRect().height < 650) {
+          if (!vus.has(b)) { vus.add(b); out.push(b); }
+          break;
+        }
       }
     }
     return out;
   }
 
+  function texteLibreBloc(bloc) {
+    return [...document.querySelectorAll('textarea')].find((t) => !estUI(t)
+      && !(t.placeholder || '').startsWith('Commentaire')
+      && (bloc.contains(t) || (bloc.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  }
+
+  const RE_VIDAL = /(?:%|\b\d+(?:[.,]\d+)?\s*(?:mg|g|µg|ug|mcg|ml|ui|u)(?:\b|\/)|\b(?:cp|comp|g[eé]l|pdre|poudre|susp|sol|sach|sirop|cr[eè]me|pom|collyre|gttes?|gouttes?|spray|pulv|fl|amp|supp|suppo|dose|patch|ovule|inhal|lyoc|unidose|bain|emuls|mousse|shamp|gran|past|dispers|efferv|buv|inj)\b)/i;
+  const RE_BRUIT_SOMELOG = /^(?:[A-Z]?\d{1,4}:\d{2}\b|\d{2}\/\d{2}\/\d{2,4}\b|0\d[\s.\d]{8,}|[\d,.]+\s*€)/i;
+
   function lignesResultatsVidal() {
     const blocs = blocsMedicaments();
-    const RE_VIDAL = /(?:%|\b\d+(?:[.,]\d+)?\s*(?:mg|g|µg|ug|mcg|ml|ui|u)(?:\b|\/)|\b(?:cp|comp|g[eé]l|pdre|poudre|susp|sol|sach|sirop|cr[eè]me|pom|collyre|gttes?|gouttes?|spray|pulv|fl|amp|supp|suppo|dose|patch|ovule|inhal|lyoc|unidose|buv|inj)\b)/i;
-    const cellules = [...document.querySelectorAll('td, div, span, a, li')].filter((e) => {
+    const cellules = [...document.querySelectorAll('td, li, span, div, a, [onclick]')].filter((e) => {
       if (estUI(e) || !estVisible(e)) return false;
       if (blocs.some((b) => b.contains(e))) return false;
-      const t = propre(e.textContent);
-      if (t.length < 6 || t.length > 150) return false;
-      if (/non disponible/i.test(t)) return false;
-      if (!/[A-ZÀ-Ý]{3,}/.test(t) || !RE_VIDAL.test(t)) return false;
-      return Boolean(e.hasAttribute('onclick') || e.closest('[onclick], a'));
+      const t = propre(e.textContent).replace(/\s*-\s*[\d,.]+\s*€.*$/i, '').trim();
+      if (t.length < 5 || t.length > 150) return false;
+      if (/non disponible/i.test(t) || RE_BRUIT_SOMELOG.test(t) || /^\S+:\d{2}$/.test(t)) return false;
+      return /[A-ZÀ-Ý]{3,}/.test(t) && RE_VIDAL.test(t);
     });
     return cellules.filter((c) => !cellules.some((d) => d !== c && c.contains(d)));
   }
@@ -1136,7 +1184,7 @@
     // 5. Texte libre éventuel (consigne dictée + transparence calcul mg/kg)
     const texteComplet = [med.texte, noteAuto].filter(Boolean).join(' — ');
     if (texteComplet) {
-      const taLibre = [...bloc.querySelectorAll('textarea')].find((t) => /Texte libre/i.test(t.placeholder || '')) || bloc.querySelector('textarea');
+      const taLibre = texteLibreBloc(bloc);
       if (taLibre && !taLibre.value.includes(texteComplet)) setValueComplet(taLibre, texteComplet);
     }
 
@@ -1174,6 +1222,7 @@
     if (!okCat) {
       item.statut = 'erreur';
       item.msg = 'Barre Pharmacie introuvable';
+      if (panneauEl) panneauEl.hidden = false;
       rendreUI();
       return false;
     }
@@ -1183,15 +1232,17 @@
     const dejaLa = new Set(lignesResultatsVidal());
 
     const lancerRechercheVidal = async (requete) => {
-      setChampRecherche(zone.champ, requete);
+      const z = zoneRecherchePharmacie() || zone;
+      setChampRecherche(z.champ, requete);
       await pause(40);
-      cliquable(zone.bouton).click();
+      if (z.bouton) cliquable(z.bouton).click();
+      else z.champ.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', keyCode: 13, which: 13, bubbles: true }));
       await pause(120);
       await attendreServeurLibre(6000);
       return attendre(() => {
         const l = lignesResultatsVidal().filter((e) => !dejaLa.has(e));
         return l.length ? l : null;
-      }, 3200);
+      }, 3500);
     };
 
     let lignes = await lancerRechercheVidal(item.med.recherche);
@@ -1206,6 +1257,7 @@
     if (!lignes || !lignes.length) {
       item.statut = 'erreur';
       item.msg = `Introuvable dans Vidal (« ${item.med.recherche} »)`;
+      if (panneauEl) panneauEl.hidden = false;
       rendreUI();
       return false;
     }
@@ -1215,10 +1267,12 @@
     const choix = choisirMeilleurResultatVidal(lignes, item.med, tranche);
     if (choix) {
       const txtChoix = propre(choix.textContent);
-      cliquable(choix).click();
+      await attendreServeurLibre(4000);
+      (choix.closest('[onclick], a') || choix).click();
       sauverPrefGenerique(cleGen, txtChoix);
     } else {
       item.msg = `${lignes.length} boîtes dans Vidal : clique celle souhaitée (remplissage Poso auto juste après)…`;
+      if (panneauEl) panneauEl.hidden = false;
       rendreUI();
     }
 
@@ -1274,14 +1328,18 @@
      ========================================================================= */
   const estMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
   let dernierIdMacOrdo = Number(sessionStorage.getItem('cp-beta-ordo-mac-id') || 0);
+  let pontMacOk = false;
   setInterval(() => {
     if (estMobile() || document.hidden || typeof GM_xmlhttpRequest !== 'function') return;
     GM_xmlhttpRequest({
       method: 'GET',
       url: 'http://127.0.0.1:8914/dictee',
       timeout: 1500,
+      onerror: () => { if (pontMacOk) { pontMacOk = false; rendreUI(); } },
+      ontimeout: () => { if (pontMacOk) { pontMacOk = false; rendreUI(); } },
       onload: (r) => {
         if (r.status !== 200) return;
+        if (!pontMacOk) { pontMacOk = true; rendreUI(); }
         let d;
         try { d = JSON.parse(r.responseText); } catch { return; }
         if (!d || !d.id || d.id === dernierIdMacOrdo) return;
@@ -1298,12 +1356,12 @@
         const meds = extraireBlocOrdonnance(texteOrdo, ctxDiag);
         if (!meds.length) return;
         chargerMedsDansFile(meds, true);
-        if (lireCfg().lancerAutoApresDictee) {
-          // Laisse 1,3 s à Copilote V2 pour finir EXAM + CAT + Diag avant de piloter Vidal
+        // Auto-lance si dictée fraîche (<= 35 s), après que Copilote V2 ait terminé EXAM + CAT + Diagnostics
+        if (lireCfg().lancerAutoApresDictee && (!Number.isFinite(d.age) || d.age <= 35)) {
           setTimeout(async () => {
             await attendreServeurLibre(6000);
             executerFile();
-          }, 1300);
+          }, 2400);
         }
       },
     });
@@ -1389,6 +1447,7 @@ ORDONNANCE :
   let taEl = null;
   let inpPoidsEl = null;
   let btnAutoEl = null;
+  let pontEl = null;
   let protosEl = null;
   let listEl = null;
   let btnRunEl = null;
@@ -1398,8 +1457,13 @@ ORDONNANCE :
   function rendreUI() {
     if (!pillEl) return;
     const enAtt = itemsFile.filter((i) => i.statut === 'attente' || i.statut === 'en_cours').length;
-    pillEl.textContent = enAtt > 0 ? `Ordo β (${enAtt})` : 'Ordo β';
+    const nbErr = itemsFile.filter((i) => i.statut === 'erreur').length;
+    pillEl.textContent = enAtt > 0 ? `Ordo β (${enAtt})` : nbErr > 0 ? `Ordo β (!)` : 'Ordo β';
     pillEl.classList.toggle('has', enAtt > 0);
+    if (pontEl) {
+      pontEl.textContent = pontMacOk ? 'Mac ✓' : 'Mac off';
+      pontEl.style.opacity = pontMacOk ? '1' : '.65';
+    }
     if (btnAutoEl) {
       const on = lireCfg().lancerAutoApresDictee !== false;
       btnAutoEl.textContent = on ? 'Auto ON' : 'Auto OFF';
@@ -1507,6 +1571,8 @@ ORDONNANCE :
     head.append(Object.assign(document.createElement('span'), { textContent: `Ordo Bêta v${VERSION} (Poso)` }));
     const headR = document.createElement('span');
     headR.style.cssText = 'display:inline-flex;gap:4px;align-items:center';
+    pontEl = Object.assign(document.createElement('span'), { textContent: 'Mac…' });
+    pontEl.style.cssText = 'font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(0,0,0,.18);font-weight:700';
     btnAutoEl = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Auto ON' });
     btnAutoEl.style.cssText = 'border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.26);color:#fff;border-radius:5px;padding:1px 6px;font-size:10.5px;font-weight:700;cursor:pointer';
     btnAutoEl.title = 'Prescrire automatiquement dans Vidal dès réception d’une dictée';
@@ -1518,7 +1584,7 @@ ORDONNANCE :
     const bX = Object.assign(document.createElement('button'), { type: 'button', textContent: '×' });
     bX.style.cssText = 'border:0;background:rgba(255,255,255,.22);color:#fff;border-radius:5px;padding:1px 7px;font-size:15px;cursor:pointer';
     bX.onclick = () => { panneauEl.hidden = true; };
-    headR.append(btnAutoEl, bX);
+    headR.append(pontEl, btnAutoEl, bX);
     head.append(headR);
 
     const body = document.createElement('div');
