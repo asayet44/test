@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.7
+// @version      0.8
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -785,7 +785,14 @@
     { re: /phloroglucinol|spasfon/i, recherche: 'phloroglucinol', cible: 'phloroglucinol 80 mg' },
     { re: /ondans[eé]tron|zophren/i, recherche: 'ondansetron', cible: 'ondansetron' },
     { re: /m[eé]toclopramide|primperan/i, recherche: 'metoclopramide', cible: 'metoclopramide' },
-    { re: /rac[eé]cadotril|tiorfan/i, recherche: 'tiorfan', cible: 'tiorfan' },
+    { re: /rac[eé]cadotril|tiorfan/i, recherche: 'tiorfan', cible: 'tiorfan 100 mg gel' },
+    { re: /vogalib|m[eé]topimazine/i, recherche: 'vogalib', cible: 'vogalib' },
+    { re: /c[eé]lest[eè]ne|b[eé]tam[eé]thasone/i, recherche: 'celestene', cible: 'celestene' },
+    { re: /smecta|diosmectite/i, recherche: 'smecta', cible: 'smecta' },
+    { re: /ultra[\s-]*levure/i, recherche: 'ultra-levure', cible: 'ultra-levure' },
+    { re: /adiaril|solut[eé]\s*de\s*r[eé]hydratation|sro/i, recherche: 'adiaril', cible: 'adiaril' },
+    { re: /gaviscon/i, recherche: 'gaviscon', cible: 'gaviscon' },
+    { re: /inexium|[eé]som[eé]prazole/i, recherche: 'esomeprazole', cible: 'esomeprazole 20 mg' },
     { re: /om[eé]prazole\s*20/i, recherche: 'omeprazole 20', cible: 'omeprazole 20 mg' },
     { re: /c[eé]tirizine|zyrtec/i, recherche: 'cetirizine', cible: 'cetirizine 10 mg' },
     { re: /desloratadine|aerius/i, recherche: 'desloratadine', cible: 'desloratadine 5 mg' },
@@ -821,6 +828,10 @@
     }
     if ((estMgKg || tranche !== 'adulte') && /\b(?:doliprane|parac[eé]tamol)\b/i.test(nomBrut) && !/\b(?:500|1\s*g|1000)\b/i.test(nomBrut)) {
       return { recherche: 'doliprane', cible: 'doliprane 2,4 % susp buv', unite: 'dose-poids' };
+    }
+    if (tranche !== 'adulte' && /\b(?:tiorfan|rac[eé]cadotril)\b/i.test(nomBrut)) {
+      const dos = tranche === 'nourrisson' ? '10 mg' : '30 mg';
+      return { recherche: 'tiorfan', cible: `tiorfan ${dos} ${tranche} sachet`, unite: '' };
     }
     for (const a of ALIAS_RECHERCHE_VIDAL) {
       if (a.re.test(nomBrut)) return { recherche: a.recherche, cible: a.cible || a.recherche, unite: a.unite || '' };
