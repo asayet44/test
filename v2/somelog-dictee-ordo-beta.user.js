@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.9
+// @version      0.10
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -793,6 +793,10 @@
     { re: /adiaril|solut[eé]\s*de\s*r[eé]hydratation|sro/i, recherche: 'adiaril', cible: 'adiaril' },
     { re: /gaviscon/i, recherche: 'gaviscon', cible: 'gaviscon' },
     { re: /inexium|[eé]som[eé]prazole/i, recherche: 'esomeprazole', cible: 'esomeprazole 20 mg' },
+    { re: /acupan|n[eé]fopam/i, recherche: 'acupan', cible: 'acupan' },
+    { re: /c[eé]ruly?se/i, recherche: 'cerulyse', cible: 'cerulyse' },
+    { re: /otipax/i, recherche: 'otipax', cible: 'otipax' },
+    { re: /polydexa/i, recherche: 'polydexa', cible: 'polydexa' },
     { re: /om[eé]prazole\s*20/i, recherche: 'omeprazole 20', cible: 'omeprazole 20 mg' },
     { re: /c[eé]tirizine|zyrtec/i, recherche: 'cetirizine', cible: 'cetirizine 10 mg' },
     { re: /desloratadine|aerius/i, recherche: 'desloratadine', cible: 'desloratadine 5 mg' },
