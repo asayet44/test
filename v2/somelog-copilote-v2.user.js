@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.28
+// @version      2.29
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -211,7 +211,7 @@
 
   // Date de naissance dans l'en-tête Somelog : ex. "F 26a 9m (01/01/2000)", "F 7a (25/11/2019)", "M 8m (01/04/2026)"
   function lireDdnSomelog() {
-    const t = document.body.innerText || '';
+    const t = document.body?.textContent || '';
     const mAge = t.match(/\b(?:[MFH]\s+)?\d+\s*(?:ans?|a|mois|m|jours?|j)(?:\s+\d+\s*(?:mois|m|jours?|j))?\s*\((\d{2}\/\d{2}\/(?:19|20)\d{2})\)/i);
     if (mAge) return mAge[1];
     const auj = new Date();
@@ -1956,7 +1956,7 @@
     const conteneur = trouverConteneurTexteBilan();
     const texteBrut = conteneur
       ? extraireTexteAvecSautsDeLigne(conteneur)
-      : (RE_SIGNATURE_BILAN.test(document.body?.innerText || '') ? document.body.innerText : '');
+      : (RE_SIGNATURE_BILAN.test(document.body?.textContent || '') ? document.body.textContent : '');
     const texte = texteBrut.split(/fin de compte[-\s]*rendu/i)[0] || texteBrut;
     if (!texte || !RE_SIGNATURE_BILAN.test(texte)) {
       return lienPdf ? { present: true, pdfSeul: true, pdfNom, lienPdf, estEcbu: /ecbu|urin/i.test(pdfNom) } : null;
@@ -4140,7 +4140,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.28';
+    verSpan.textContent = 'v2.29';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4200,7 +4200,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.28';
+    bulleMob.title = 'Copilote V2.29';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -4330,21 +4330,24 @@
 
   // 5. Apparition automatique sur les fiches (Consult ou Régulation) + filtres file R + bilans lisibles
   function verifierPresence() {
+    if (document.hidden) return;
     majFileR();
-    const bilanPage = analyserBilanDansPage();
-    appliquerVueLisibleDansCadre(bilanPage);
+    const commVis = Boolean(commentaireVisible());
+    // En consultation sur EXAM/CAT (hors mode Régulation), inutile de scanner toute la page pour un bilan APICRYPT
+    const bilanPage = (!commVis || regulEtat.mode) ? analyserBilanDansPage() : null;
+    if (bilanPage) appliquerVueLisibleDansCadre(bilanPage);
 
-    const surFiche = Boolean(commentaireVisible() || barre5IconesRegul());
+    const surFiche = Boolean(commVis || barre5IconesRegul());
     if (surFiche && !regulEtat.forceManuel) {
       if (aComptabilitePAS()) {
         if (regulEtat.mode) fixerModeRegul(false, false);
-      } else if (aZoneRappelPatient() || (/RESULTATS D['’]EXAMENS|RAPPEL CONSEIL|DIV GENERAL/i.test(document.body?.innerText || '') && !aComptabilitePAS())) {
+      } else if (aZoneRappelPatient() || (/RESULTATS D['’]EXAMENS|RAPPEL CONSEIL|DIV GENERAL/i.test(document.body?.textContent || '') && !aComptabilitePAS())) {
         if (!regulEtat.mode) fixerModeRegul(true, false);
       }
     }
 
     // Garde le bandeau visible sur les 5 onglets de la fiche ((i), épingle bilans, observ, identité, crayon) en Consult comme en Régul
-    const present = Boolean(commentaireVisible() || barre5IconesRegul());
+    const present = Boolean(commVis || barre5IconesRegul());
     const ui = document.getElementById('copilote-pas');
     if (present && !ui) {
       etat = nouvelEtat();
@@ -4378,15 +4381,16 @@
     }
   }
 
-  let prevu = false;
-  new MutationObserver(() => {
-    if (prevu) return;
-    prevu = true;
-    requestAnimationFrame(() => { prevu = false; verifierPresence(); });
+  let timerPresence = null;
+  new MutationObserver((muts) => {
+    // Ignore les mutations issues de nos propres panneaux (Copilote, Prescriptions, Sonde chrono, Ordo β)
+    if (muts.every((m) => m.target instanceof Element && estCopilote(m.target))) return;
+    if (timerPresence) return;
+    timerPresence = setTimeout(() => { timerPresence = null; verifierPresence(); }, 250);
   }).observe(document.documentElement, { childList: true, subtree: true });
 
   setInterval(() => {
-    if (!racine?.isConnected) return;
+    if (document.hidden || !racine?.isConnected) return;
     // Filet de sécurité Android (ACTION_SET_TEXT / collage sans événement input) : détecte un bloc structuré dans EXAM
     if (!dispatchEnCours && ongletActuel() === 'EXAM') {
       const c = commentaireVisible();

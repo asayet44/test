@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog & Stellair — Sonde Diagnostic
 // @namespace    copilote-somelog-v2
-// @version      2.3
+// @version      2.4
 // @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) + chrono de consultation par phase (Examen, Ordo, Dictée, FSE, Validation) pour Somelog Copilote V2 + Stellair V2. Export JSON prêt à analyser.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
@@ -702,10 +702,13 @@
     }
   }
 
+  let sondeTick = 0;
   setInterval(() => {
+    if (document.hidden) return;
     try {
+      sondeTick++;
       if (SITE === 'somelog') {
-        surveillerSomelog();
+        if (sondeTick % 2 === 0) surveillerSomelog();
         majChronoUI();
       } else {
         surveillerStellair();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.10
+// @version      0.11
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -131,7 +131,7 @@
   let dernierPatientCle = '';
 
   function clePatientSomelog() {
-    const t = document.body?.innerText || '';
+    const t = document.body?.textContent || '';
     const mDdn = t.match(/\(\d{2}\/\d{2}\/\d{4}\)/);
     const mAge = t.match(/\b[MFH]\s+\d+\s*(?:a|m|j)[^\n(]{0,12}/i);
     return `${mDdn ? mDdn[0] : ''}|${mAge ? propre(mAge[0]) : ''}`.replace(/^\|$/, '');
@@ -155,7 +155,7 @@
     if (Number.isFinite(poidsDicteKg) && poidsDicteKg >= 2 && poidsDicteKg <= 200) return poidsDicteKg;
     const sources = [
       ...[...document.querySelectorAll('textarea')].filter((t) => !estUI(t)).map((t) => t.value || ''),
-      document.body?.innerText || '',
+      document.body?.textContent || '',
     ];
     for (const s of sources) {
       const m = s.match(/\b(?:poids\s*(?:de|:)?\s*)?(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:kg|kilos?)\b/i);
@@ -234,7 +234,7 @@
   }
 
   function lireAgeAns() {
-    const t = document.body?.innerText || '';
+    const t = document.body?.textContent || '';
     const mAM = t.match(/\b[MFH]\s+(\d+)\s*a(?:ns?)?\s*(?:(\d+)\s*m)?\b/i);
     if (mAM) return parseInt(mAM[1], 10) + (mAM[2] ? parseInt(mAM[2], 10) / 12 : 0);
     const mM = t.match(/\b[MFH]\s+(\d+)\s*(m|mois)\b/i);
@@ -703,7 +703,7 @@
     const els = [...document.querySelectorAll('.cssALPAllergieTD, [class*="Allergie"], [id*="Allergie"]')].filter((e) => !estUI(e) && estVisible(e));
     const txts = els.map((e) => propre(e.textContent)).filter((t) => t && !/^ALL\s*:\s*0$/i.test(t) && !/^aucune?$/i.test(t));
     // Cherche aussi « ALL : ... » dans l'en-tête Somelog
-    const mAll = (document.body?.innerText || '').match(/\bALL\s*:\s*([^\n/]{2,80})/i);
+    const mAll = (document.body?.textContent || '').match(/\bALL\s*:\s*([^\n/]{2,80})/i);
     if (mAll && !/^0\b|^non\b|^aucun/i.test(propre(mAll[1]))) txts.push(propre(mAll[1]));
     return propre(txts.join(' ; '));
   }
@@ -1387,8 +1387,9 @@
 
   let pontMacOk = false;
   setInterval(() => {
+    if (document.hidden) return;
     verifierChangementPatient();
-    if (estMobile() || document.hidden || typeof GM_xmlhttpRequest !== 'function') return;
+    if (estMobile() || typeof GM_xmlhttpRequest !== 'function') return;
     GM_xmlhttpRequest({
       method: 'GET',
       url: 'http://127.0.0.1:8914/dictee',
@@ -1440,7 +1441,7 @@
         }
       },
     });
-  }, 1200);
+  }, 1500);
 
   // Réapplication manuelle depuis l'historique Dictées de Copilote V2 (action explicite du médecin)
   window.addEventListener('cp-reappliquer-ordo', (e) => {

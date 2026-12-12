@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Prescriptions intelligentes (auto-apprentissage)
 // @namespace    copilote-prescriptions-v2
-// @version      2.6
+// @version      2.7
 // @description  Apprend automatiquement tes prescriptions (sans aucune donnée patient) selon tranche d'âge (nourrisson/enfant/adulte) + motif d'appel Somelog + diagnostic, et les suggère en 1 clic sur le côté.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -115,7 +115,7 @@
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const propre = (t) => (t || '').replace(/[\u200b-\u200d\ufeff\u00a0]/g, ' ').replace(/\s+/g, ' ').trim();
   const simple = (t) => propre(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
-  const estUI = (e) => !!e.closest('[id^="copilote-"], [id^="sr-"]');
+  const estUI = (e) => !!e.closest('[id^="copilote-"], [id^="sr-"], [id^="cp-"]');
   const cliquable = (el) => el?.closest('[onclick], button, a, label, td') || el;
   const texteDirect = (e) => propre([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' '));
   const feuilles = (t, racine = document) => [...racine.querySelectorAll('*')].filter(
@@ -1003,15 +1003,14 @@
     }
   }
 
-  let prevu = false;
+  let timerPres = null;
   new MutationObserver((muts) => {
-    // Ignore les mutations provenant de nos propres panneaux (#copilote- / #sr-)
+    // Ignore les mutations provenant de nos propres panneaux (#copilote- / #sr- / #cp-)
     if (muts.every((m) => m.target instanceof Element && estUI(m.target))) return;
-    if (prevu) return;
-    prevu = true;
-    requestAnimationFrame(() => { prevu = false; verifierPresence(); });
+    if (timerPres) return;
+    timerPres = setTimeout(() => { timerPres = null; verifierPresence(); }, 300);
   }).observe(document.documentElement, { childList: true, subtree: true });
 
-  setInterval(() => { if (racine?.isConnected) majUI(); }, 3000);
+  setInterval(() => { if (!document.hidden && racine?.isConnected && ouvert) majUI(); }, 3000);
   verifierPresence();
 })();
