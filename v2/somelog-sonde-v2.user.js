@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog & Stellair — Sonde Diagnostic
 // @namespace    copilote-somelog-v2
-// @version      2.2
+// @version      2.3
 // @description  Surveillance 100 % locale et anonymisée (zéro donnée patient) + chrono de consultation par phase (Examen, Ordo, Dictée, FSE, Validation) pour Somelog Copilote V2 + Stellair V2. Export JSON prêt à analyser.
 // @match        https://somenor.net/*
 // @match        https://fse.stellair.fr/*
@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.2';
+  const VERSION = typeof GM_info !== 'undefined' ? GM_info.script.version : '2.3';
   const SITE = /stellair/i.test(location.hostname) ? 'stellair' : 'somelog';
   const CLE_JOURNAL = 'sonde-v2-journal';
   const CLE_SESSION = 'sonde-v2-session';
@@ -57,7 +57,7 @@
     s = s
       .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[EMAIL]')
       .replace(/\b0[1-9](?:[\s.-]?\d{2}){4}\b/g, '[TEL]')
-      .replace(/\b\d{2}\/\d{2}\/(?:19|20)\d{2}\b/g, '[DATE]')
+      .replace(/\d{2}\/\d{2}\/(?:19|20)\d{2}/g, '[DATE]')
       .replace(/\b\d{6,}\b/g, '[NUM]')
       .replace(/\b(?:M\.|Mme|Mr|Mlle)\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ' -]{2,35}/g, '[PATIENT]');
     return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;

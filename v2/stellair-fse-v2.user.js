@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2] Stellair FSE rapide + Pont sécurisé
 // @namespace    copilote-stellair-v2
-// @version      2.23
-// @description  FSE Stellair rapide (couleur #2e9678, mode autonome PAS off sans Somelog, pont auto vers Bloc CR local, ne jamais annuler une FSE en cours sur FSE/Reprendre, reset auto au changement de patient, zéro résidu SumUp sur C2S/0€, bouton Reset CV, miroir filtré).
+// @version      2.24
+// @description  FSE Stellair rapide (couleur #2e9678, fix blocages bénéficiaire/ADRi/prise en charge/sécurisation, mode autonome PAS off, pont Bloc CR, zéro crash flux null, zéro résidu SumUp sur C2S/0€).
 // @match        https://fse.stellair.fr/*
 // @match        https://somenor.net/*
 // @match        file:///*/bloc-cr.html*
@@ -159,9 +159,9 @@
 
   const DUREE_MAX_MS = 3 * 60 * 1000;
   const ATTENTE_COTATION_MS = 10 * 60 * 1000;
-  const STUCK_MS = 4500;
+  const STUCK_MS = 7000;
   const PAS_DDN_FRAICHE_MS = 60 * 60 * 1000;
-  const RE_VALIDER = /^(Sécuriser|Valider|Signer)\b/;
+  const RE_VALIDER = /^(Sécuriser|Valider|Signer|Facturer)\b/i;
   const RE_DATE = /\b(\d{2}\/\d{2}\/(?:19|20)\d{2})\b/;
   const RE_DATE_G = /\b(\d{2}\/\d{2}\/(?:19|20)\d{2})\b/g;
   const RE_AGE_DDN = /\b\d+\s*(?:ans?|mois|jours?|semaines?|a(?:\s*\d+\s*m)?)\s*\((\d{2}\/\d{2}\/(?:19|20)\d{2})\)/i;
@@ -233,15 +233,18 @@
     return mods.pop() || null;
   }
 
-  function estDansEtapeFSE() {
-    return (present('Feuille de soins électronique') && present('Créer'))
-      || present('Nature de prise en charge')
+  function estDansWizardFSE() {
+    return present('Nature de prise en charge')
       || present('Contexte du parcours de soins')
       || present('Rechercher un favori')
       || present('Informations de la mutuelle')
       || present(/^Facturation - /)
       || present(/^Reste à payer patient/)
       || finVisible();
+  }
+
+  function estDansEtapeFSE() {
+    return (present('Feuille de soins électronique') && present('Créer')) || estDansWizardFSE();
   }
 
   function extraireCartesBeneficiaires(racine) {
@@ -281,7 +284,7 @@
   }
 
   function lignesBeneficiaires() {
-    if (estDansEtapeFSE()) return [];
+    if (estDansWizardFSE() || present('Créer')) return [];
     const mod = modaleOuverte();
     if (mod) {
       const dansMod = extraireCartesBeneficiaires(mod);
@@ -289,7 +292,12 @@
     }
     const tous = extraireCartesBeneficiaires(document.body);
     if (tous.length >= 2) return tous;
-    if (!present('Lire la carte Vitale') && tous.length === 1 && flux && flux.faits.includes('carte')) return tous;
+    if (tous.length === 1) {
+      const indiceBenef = !present('Lire la carte Vitale')
+        || /b[eé]n[eé]ficiaire|titulaire|ayant\s+droit|ouvrant\s+droit|s[eé]lectionn/i.test(tous[0].texte)
+        || present(/b[eé]n[eé]ficiaire|s[eé]lectionner un patient|choisir un patient/i);
+      if (indiceBenef && (flux?.faits?.includes('carte') || mod || !present('Lire la carte Vitale'))) return tous;
+    }
     return [];
   }
 
@@ -640,7 +648,12 @@
       }, 8000);
       if (!bouton) stop('Bouton « Suivant » introuvable ou grisé');
       cliquer(bouton);
-      if (!verifier || !etapeEnCours || await attendre(pageChangee, 5000)) return;
+      if (!verifier || !etapeEnCours) return;
+      if (await attendre(pageChangee, 5000)) {
+        // Vérifie 250 ms plus tard que la page n'a pas été ré-affichée par un rechargement ADRi
+        await pause(250);
+        if (pageChangee()) return;
+      }
       afficher(`FSE : ${etapeEnCours.nom}, nouvel essai…`);
     }
     stop('La page ne passe pas à la suite : clique Suivant à la main');
@@ -1771,7 +1784,7 @@
   }
 
   const finVisible = () => /Feuille de soins terminée|facture a été sécurisée/i
-    .test(document.documentElement.innerText.normalize('NFC'));
+    .test(document.documentElement.innerText.normalize('NFC')) || present(/^Ajouter un règlement/);
 
   const MODES = {
     cb: { nom: 'Carte bancaire', bouton: 'CB (SumUp)', re: /^Carte bancaire/i, sumup: true },
@@ -1854,19 +1867,27 @@
     },
     {
       nom: 'bénéficiaire',
-      detecte: () => lireCfg().autoBeneficiaire && !estDansEtapeFSE() && !present('Créer') && lignesBeneficiaires().length >= 1,
+      detecte: () => lireCfg().autoBeneficiaire && !estDansWizardFSE() && !present('Créer') && lignesBeneficiaires().length >= 1,
       action: async () => {
-        await pause(200);
-        // Si Stellair/ADRi a déjà auto-sélectionné l'unique bénéficiaire pendant les 200 ms, continue sans bloquer
-        if (!lignesBeneficiaires().length && (estDansEtapeFSE() || present('Créer'))) return;
+        await pause(220);
+        // Si Stellair/ADRi a déjà auto-sélectionné l'unique bénéficiaire pendant les 220 ms, continue sans bloquer
+        if (!lignesBeneficiaires().length && (estDansWizardFSE() || present('Créer'))) return;
         const ddnCible = lireDdnSomelogActive();
-        const res = await selectionnerBeneficiaireParDdn(ddnCible, false);
-        if (!res.ok) {
-          if (estDansEtapeFSE() || present('Créer')) return;
-          stop(res.raison);
+        for (let essai = 0; essai < 3; essai++) {
+          if (estDansWizardFSE() || present('Créer')) return;
+          const res = await selectionnerBeneficiaireParDdn(ddnCible, false);
+          if (!res.ok) {
+            if (estDansWizardFSE() || present('Créer')) return;
+            stop(res.raison);
+          }
+          afficher(`Patient ${res.nom || res.ddn} choisi`);
+          const parti = await attendre(() => lignesBeneficiaires().length === 0 || estDansWizardFSE() || present('Créer'), 3500);
+          if (parti) return;
+          await pause(250);
         }
-        afficher(`Patient ${res.nom || res.ddn} choisi`);
-        await attendre(() => lignesBeneficiaires().length === 0 || estDansEtapeFSE(), 6000);
+        if (lignesBeneficiaires().length >= 1 && !estDansWizardFSE() && !present('Créer')) {
+          stop('Sélection bénéficiaire non prise en compte : clique le patient puis Reprendre FSE');
+        }
       },
     },
     {
@@ -2049,7 +2070,7 @@
     },
     {
       nom: 'règlement',
-      detecte: () => flux.choix in MODES && present(/^Reste à payer patient/) && present('Enregistrer'),
+      detecte: () => Boolean(flux && flux.choix in MODES) && present(/^Reste à payer patient/) && present('Enregistrer'),
       action: async () => {
         const mode = MODES[flux.choix];
         if (!choisirType(mode.re)) stop(`Choisis « ${mode.nom} » puis Enregistrer`);
@@ -2087,6 +2108,10 @@
         ddnTerminee = ddnActuelle || resume.ddn || '';
         noter({ reglement: 'Règlement à saisir plus tard', paiement: 'DÛ', pret: Date.now() });
         return terminer('FSE validée, règlement plus tard');
+      }
+      if (pagePaiement()) {
+        afficher(`${MODES[choix].nom} : enregistrement…`);
+        return;
       }
       cliquer(cliquable(plusBas(chercher(/^Ajouter un règlement/)) || stop('« Ajouter un règlement » introuvable')));
       afficher(`${MODES[choix].nom} : enregistrement…`);
@@ -2431,8 +2456,24 @@
     }
     const etape = ETAPES.find((e) => !flux.faits.includes(e.nom) && e.detecte());
     if (!etape) {
-      if (!miroir && !flux.attente && !flux.manuel && Date.now() - activite > STUCK_MS) {
-        montrerMiroir(`En attente sur l'écran (${etapeVisibleActuelle() || 'inconnu'})`);
+      if (!flux.attente && !flux.manuel && Date.now() - activite > STUCK_MS) {
+        // Si un rechargement ADRi ou un clic avalé a laissé l'écran sur une étape auto déjà marquée "faite", retente 1 fois automatiquement !
+        const AUTO_RETRY = new Set(['bénéficiaire', 'fse', 'prise en charge', 'parcours', 'mutuelle']);
+        const dejaFaitBloque = ETAPES.find((e) => AUTO_RETRY.has(e.nom) && flux.faits.includes(e.nom) && e.detecte());
+        if (dejaFaitBloque) {
+          flux.retries = flux.retries || {};
+          if ((flux.retries[dejaFaitBloque.nom] || 0) < 1) {
+            flux.retries[dejaFaitBloque.nom] = (flux.retries[dejaFaitBloque.nom] || 0) + 1;
+            flux.faits = flux.faits.filter((n) => n !== dejaFaitBloque.nom);
+            activite = Date.now();
+            sauver();
+            afficher(`Relance auto : ${dejaFaitBloque.nom}…`);
+            return Promise.resolve().then(() => tick(true));
+          }
+        }
+        if (!miroir) {
+          montrerMiroir(`En attente sur l'écran (${etapeVisibleActuelle() || 'inconnu'})`);
+        }
       }
       return;
     }
