@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.1
-// @description  Launcher bêta indépendant (sans toucher aux scripts V2 de prod) : transforme une ordonnance dictée (dans EXAM ou dans le tiroir Ordo β) en prescriptions Vidal en utilisant le mode bleu « Poso » + Fréquence (Toutes les 6h, 8h, 12h, Par jour…) + Durée + contrôle allergies.
+// @version      0.2
+// @description  Launcher bêta indépendant (sans toucher aux scripts V2 de prod) : reçoit automatiquement la section ORDONNANCE du lanceur Mac « Lancer dictée V2 + ORDO (bêta) » (127.0.0.1:8914/dictee) ou saisie manuelle, et remplit Vidal en mode bleu « Poso » + Fréquence + Durée + contrôle allergies.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
 // @updateURL    https://raw.githubusercontent.com/asayet44/test/main/v2/somelog-dictee-ordo-beta.user.js
 // @downloadURL  https://raw.githubusercontent.com/asayet44/test/main/v2/somelog-dictee-ordo-beta.user.js
 // @run-at       document-idle
@@ -595,8 +597,37 @@
   }
 
   /* =========================================================================
-     ÉCOUTE DISCRÈTE DES DICTÉES COLLÉES DANS EXAM (SI BLOC ORDONNANCE : PRÉSENT)
+     RÉCEPTION TEMPS RÉEL DU LANCEUR MAC (--ordo -> 127.0.0.1:8914/dictee)
+     + ÉCOUTE DISCRÈTE DES DICTÉES COLLÉES DANS EXAM
      ========================================================================= */
+  const estMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  let dernierIdMacOrdo = Number(sessionStorage.getItem('cp-beta-ordo-mac-id') || 0);
+  setInterval(() => {
+    if (estMobile() || document.hidden || typeof GM_xmlhttpRequest !== 'function') return;
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: 'http://127.0.0.1:8914/dictee',
+      timeout: 1500,
+      onload: (r) => {
+        if (r.status !== 200) return;
+        let d;
+        try { d = JSON.parse(r.responseText); } catch { return; }
+        if (!d || !d.id || d.id === dernierIdMacOrdo) return;
+        if (!Array.isArray(d.ordonnance) || !d.ordonnance.length) return;
+        dernierIdMacOrdo = d.id;
+        try { sessionStorage.setItem('cp-beta-ordo-mac-id', String(d.id)); } catch { /* */ }
+        const texteOrdo = d.ordonnance.join('\n');
+        if (taEl) taEl.value = texteOrdo;
+        const meds = extraireBlocOrdonnance(texteOrdo);
+        if (!meds.length) return;
+        chargerMedsDansFile(meds, true);
+        if (lireCfg().lancerAutoApresDictee && itemsFile.every((i) => i.statut !== 'allergie')) {
+          executerFile();
+        }
+      },
+    });
+  }, 1500);
+
   let dernierTexteDetecte = '';
   document.addEventListener('input', (e) => {
     if (!lireCfg().ecouterDicteeExam) return;
