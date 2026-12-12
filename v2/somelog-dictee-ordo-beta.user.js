@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.3
-// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE du lanceur Mac (--ordo) et prescrit TOUT SEUL dans Vidal en mode bleu « Poso » + Fréquence + Durée, avec calcul auto pédiatrique mg/kg/j selon le poids et contrôle allergies.
+// @version      0.4
+// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE du lanceur Mac (--ordo), applique les protocoles Antibioclic selon l'âge Somelog et le poids, et prescrit tout seul dans Vidal (mode bleu « Poso » + Fréquence + Durée).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -168,12 +168,17 @@
     const nbPrises = med.doseParPrise ? 1 : prisesParJour(med.frequence);
     const mgParPrise = (med.doseMgKg * poidsKg) / nbPrises;
 
-    // Extrait concentration « X mg / Y ml » (ex. 500 mg/5 ml -> 100 mg/mL) ou « X % » (2,4 % -> 24 mg/mL)
+    // Extrait concentration « X mg / Y ml » (ex. 500 mg/5 ml -> 100 mg/mL), « 100 mg/12,5 mg/ml » (Augmentin péd -> 100 mg/mL) ou « 2,4 % »
     const src = `${titreVidal || ''} ${med.cible || ''} ${med.nom || ''}`;
     let mgParMl = null;
     let mlParCuillere = 5;
+    const mAugPed = src.match(/(\d+(?:[.,]\d+)?)\s*mg\s*\/\s*\d+(?:[.,]\d+)?\s*mg\s*\/\s*(\d+(?:[.,]\d+)?)?\s*ml/i);
     const mConc = src.match(/(\d+(?:[.,]\d+)?)\s*mg\s*\/\s*(\d+(?:[.,]\d+)?)?\s*ml/i);
-    if (mConc) {
+    if (mAugPed) {
+      const mg = parseFloat(mAugPed[1].replace(',', '.'));
+      const ml = mAugPed[2] ? parseFloat(mAugPed[2].replace(',', '.')) : 1;
+      if (mg > 0 && ml > 0) mgParMl = mg / ml;
+    } else if (mConc) {
       const mg = parseFloat(mConc[1].replace(',', '.'));
       const ml = mConc[2] ? parseFloat(mConc[2].replace(',', '.')) : 1;
       if (mg > 0 && ml > 0) {
@@ -184,15 +189,20 @@
       mgParMl = 24;
     }
 
-    const mgParJour = Math.round(mgParPrise * nbPrises);
-    const alertePlafond = /amox/i.test(src) && mgParJour > 3000 ? ' ⚠ > 3 g/j (vérifier plafond)' : '';
+    let mgParPriseFinal = mgParPrise;
+    let notePlafond = '';
+    const plafond = med.plafondMgJour || (/amox|augmentin/i.test(src) ? 3000 : null);
+    if (!med.doseParPrise && plafond && mgParPrise * nbPrises > plafond) {
+      mgParPriseFinal = plafond / nbPrises;
+      notePlafond = ` [plafonné ${plafond / 1000} g/j]`;
+    }
 
     if (mgParMl) {
-      const mlBrut = mgParPrise / mgParMl;
+      const mlBrut = mgParPriseFinal / mgParMl;
       const mlArrondi = Math.max(0.5, Math.round(mlBrut * 2) / 2); // arrondi à 0,5 mL près
       const cmArrondi = Math.max(0.25, Math.round((mlBrut / mlParCuillere) * 4) / 4); // arrondi au 1/4 de cuillère-mesure
-      const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPrise)} mg/prise (${mlArrondi} mL)${alertePlafond}`;
-      return { ml: mlArrondi, cm: cmArrondi, mgParPrise: Math.round(mgParPrise), note };
+      const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPriseFinal)} mg/prise (${mlArrondi} mL)${notePlafond}`;
+      return { ml: mlArrondi, cm: cmArrondi, mgParPrise: Math.round(mgParPriseFinal), note };
     }
 
     // Forme solide (comprimé / sachet X mg)
@@ -200,24 +210,199 @@
     if (mSol) {
       const unitMg = parseFloat(mSol[1].replace(',', '.')) * (mSol[2].toLowerCase() === 'g' ? 1000 : 1);
       if (unitMg > 0) {
-        const nb = Math.max(0.5, Math.round((mgParPrise / unitMg) * 2) / 2);
-        const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPrise)} mg/prise${alertePlafond}`;
-        return { qteSolide: nb, mgParPrise: Math.round(mgParPrise), note };
+        const nb = Math.max(0.5, Math.round((mgParPriseFinal / unitMg) * 2) / 2);
+        const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPriseFinal)} mg/prise${notePlafond}`;
+        return { qteSolide: nb, mgParPrise: Math.round(mgParPriseFinal), note };
       }
     }
     return null;
   }
 
-  function lireTrancheAge() {
+  function lireAgeAns() {
     const t = document.body?.innerText || '';
-    const m = t.match(/\b[MFH]\s+(\d+)\s*(a|ans?|m|mois|j|jours?)\b/i);
-    if (!m) return 'adulte';
-    const n = parseInt(m[1], 10);
-    const u = m[2].toLowerCase();
-    const ans = u.startsWith('a') ? n : u.startsWith('m') ? n / 12 : n / 365;
-    if (ans < 3) return 'nourrisson';
+    const mAM = t.match(/\b[MFH]\s+(\d+)\s*a(?:ns?)?\s*(?:(\d+)\s*m)?\b/i);
+    if (mAM) return parseInt(mAM[1], 10) + (mAM[2] ? parseInt(mAM[2], 10) / 12 : 0);
+    const mM = t.match(/\b[MFH]\s+(\d+)\s*(m|mois)\b/i);
+    if (mM) return parseInt(mM[1], 10) / 12;
+    const mJ = t.match(/\b[MFH]\s+(\d+)\s*(j|jours?)\b/i);
+    if (mJ) return parseInt(mJ[1], 10) / 365;
+    return null;
+  }
+
+  function lireTrancheAge() {
+    const ans = lireAgeAns();
+    if (ans === null) return 'adulte';
+    if (ans < 2) return 'nourrisson';
     if (ans < 15) return 'enfant';
     return 'adulte';
+  }
+
+  /* =========================================================================
+     BASE LOCALE ANTIBIOCLIC (ENRICHISSABLE FACILEMENT)
+     Appliquée automatiquement selon l'âge exact Somelog (<2a / 2-14a / adulte)
+     ========================================================================= */
+  const PROTOCOLES_ANTIBIOCLIC = [
+    // --- OTITE MOYENNE AIGUË (MAJ Antibioclic oct 2024 / janv 2025) ---
+    {
+      id: 'oma-enfant-inf2',
+      label: 'OMA < 2 ans · Amox 10j',
+      tranches: ['nourrisson'], // < 2 ans (3 mois - 2 ans)
+      reMatch: /\b(?:oma|otite)\b/i,
+      reExclude: /conjonctiv|augmentin|clav/i,
+      creerMed: (poids) => {
+        const petit = Number.isFinite(poids) && poids < 10;
+        return {
+          nom: petit ? 'Amoxicilline 250 mg/5 ml' : 'Amoxicilline 500 mg/5 ml',
+          recherche: petit ? 'amoxicilline 250' : 'amoxicilline 500',
+          cible: petit ? 'amoxicilline 250 mg/5 ml susp buv' : 'amoxicilline 500 mg/5 ml susp buv',
+          qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+          frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: '',
+          texte: 'Antibioclic OMA <2 ans (80 mg/kg/j en 2 prises, 10j)',
+          protocole: 'Antibioclic · OMA 3m–2 ans',
+        };
+      },
+    },
+    {
+      id: 'oma-conj-inf2',
+      label: 'Otite-conj < 2 ans · Augm 10j',
+      tranches: ['nourrisson'],
+      reMatch: /otite[\s-]*conjonctiv|conjonctiv.*otite|(?:augmentin|clav).*(?:oma|otite)|(?:oma|otite).*(?:augmentin|clav)/i,
+      creerMed: () => ({
+        nom: 'Augmentin 100 mg/12,5 mg/ml',
+        recherche: 'augmentin',
+        cible: 'augmentin 100 mg/12,5 mg/ml nourrisson enfant susp buv',
+        qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 8 heures', duree: '10', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic otite-conjonctivite <2 ans (80 mg/kg/j en 3 prises = 1 dose-poids ×3/j, 10j)',
+        protocole: 'Antibioclic · Otite-conj <2 ans',
+      }),
+    },
+    {
+      id: 'oma-enfant-sup2',
+      label: 'OMA > 2 ans · Amox 5j',
+      tranches: ['enfant'], // 2 - 14 ans
+      reMatch: /\b(?:oma|otite)\b/i,
+      reExclude: /conjonctiv|augmentin|clav|r[eé]cidiv|otorrh/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic OMA >2 ans (80 mg/kg/j en 2 prises, 5j)',
+        protocole: 'Antibioclic · OMA >2 ans',
+      }),
+    },
+    {
+      id: 'oma-recid-sup2',
+      label: 'OMA récid/otorr > 2 ans · 10j',
+      tranches: ['enfant'],
+      reMatch: /(?:oma|otite).*(?:r[eé]cidiv|otorrh)|(?:r[eé]cidiv|otorrh).*(?:oma|otite)/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic OMA récidivante/otorrhée >2 ans (80 mg/kg/j en 2 prises, 10j)',
+        protocole: 'Antibioclic · OMA récid/otorrhée',
+      }),
+    },
+    {
+      id: 'oma-conj-sup2',
+      label: 'Otite-conj > 2 ans · Augm 5j',
+      tranches: ['enfant'],
+      reMatch: /otite[\s-]*conjonctiv|conjonctiv.*otite|(?:augmentin|clav).*(?:oma|otite)|(?:oma|otite).*(?:augmentin|clav)/i,
+      creerMed: () => ({
+        nom: 'Augmentin 100 mg/12,5 mg/ml',
+        recherche: 'augmentin',
+        cible: 'augmentin 100 mg/12,5 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic otite-conjonctivite >2 ans (80 mg/kg/j en 3 prises = 1 dose-poids ×3/j, 5j)',
+        protocole: 'Antibioclic · Otite-conj >2 ans',
+      }),
+    },
+    {
+      id: 'oma-adulte',
+      label: 'OMA adulte · Amox 1g ×3 · 5j',
+      tranches: ['adulte'],
+      reMatch: /\b(?:oma|otite)\b/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic OMA adulte (3 g/j, 5j)',
+        protocole: 'Antibioclic · OMA adulte',
+      }),
+    },
+    // --- PNEUMOPATHIE AIGUË COMMUNAUTAIRE ADULTE (MAJ Antibioclic sept 2025) ---
+    {
+      id: 'pac-adulte-amox',
+      label: 'PAC · Amox 1g ×3 · 7j',
+      tranches: ['adulte'],
+      reMatch: /\b(?:pac|pneumopathie|pneumonie)\b/i,
+      reExclude: /augmentin|clav|comorb|grippe|clarithro|macrolid|atypique|[eé]chec/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: '7j max (arrêt possible à J5 si stabilité clinique)',
+        protocole: 'Antibioclic · PAC sans comorb',
+      }),
+    },
+    {
+      id: 'pac-adulte-augm',
+      label: 'PAC comorb · Augm 1g ×3 · 7j',
+      tranches: ['adulte'],
+      reMatch: /(?:pac|pneumopathie|pneumonie).*(?:augmentin|clav|comorb|grippe)|(?:augmentin|clav).*(?:pac|pneumopathie|pneumonie)/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: '7j max (arrêt possible à J5 si stabilité clinique)',
+        protocole: 'Antibioclic · PAC comorb/grippe',
+      }),
+    },
+    {
+      id: 'pac-adulte-clarithro',
+      label: 'PAC atypique · Clarithro 500 ×2 · 7j',
+      tranches: ['adulte'],
+      reMatch: /(?:pac|pneumopathie|pneumonie).*(?:clarithro|atypique|[eé]chec)|clarithro.*(?:pac|pneumopathie|pneumonie)/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine 500 mg',
+        recherche: 'clarithromycine 500',
+        cible: 'clarithromycine 500 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic PAC atypique / échec 72h (7j max)',
+        protocole: 'Antibioclic · PAC atypique',
+      }),
+    },
+  ];
+
+  function protocolesPourTranche(tranche) {
+    return PROTOCOLES_ANTIBIOCLIC.filter((p) => p.tranches.includes(tranche));
+  }
+
+  function resoudreProtocoleAntibioclic(texteLigne, tranche, contexteDiag = '') {
+    const plein = `${texteLigne || ''} ${contexteDiag || ''}`.trim();
+    if (!plein) return null;
+    const candidats = protocolesPourTranche(tranche);
+    // Privilégie d'abord les protocoles spécifiques (otite-conjonctivite, récidivante, PAC comorb/clarithro)
+    const ordonnes = [...candidats].sort((a, b) => (a.reExclude ? 1 : 0) - (b.reExclude ? 1 : 0));
+    for (const p of ordonnes) {
+      if (p.reMatch.test(plein) && (!p.reExclude || !p.reExclude.test(plein))) {
+        return p.creerMed(lirePoidsSomelog());
+      }
+    }
+    return null;
   }
 
   function lireAllergiesSomelog() {
@@ -287,7 +472,8 @@
     { re: /amoxicilline\s*125\s*mg\s*\/\s*5|amox(?:icilline)?\s*125/i, recherche: 'amoxicilline 125', cible: 'amoxicilline 125 mg/5 ml susp buv', tranchePed: true },
     { re: /amoxicilline\s*1\s*g|amox\s*1\s*g|amoxicilline\s*1000/i, recherche: 'amoxicilline 1 g', cible: 'amoxicilline 1 g cp' },
     { re: /amoxicilline\s*500|amox\s*500/i, recherche: 'amoxicilline 500', cible: 'amoxicilline 500 mg gel' },
-    { re: /augmentin\s*1\s*g|amox.*clav.*1\s*g/i, recherche: 'augmentin', cible: 'augmentin 1 g' },
+    { re: /augmentin\s*1\s*g|amox.*clav.*1\s*g/i, recherche: 'augmentin', cible: 'amoxicilline acide clavulanique 1 g 125 mg' },
+    { re: /clarithromycine\s*500|zeclar\s*500/i, recherche: 'clarithromycine 500', cible: 'clarithromycine 500 mg cp' },
     { re: /ibuprof[eè]ne\s*400|advil\s*400/i, recherche: 'ibuprofene 400', cible: 'ibuprofene 400 mg cp' },
     { re: /ibuprof[eè]ne\s*200|advil\s*200/i, recherche: 'ibuprofene 200', cible: 'ibuprofene 200 mg cp' },
     { re: /fosfomycine|monuril/i, recherche: 'fosfomycine', cible: 'fosfomycine 3 g' },
@@ -357,7 +543,7 @@
     return { doseMgKg: Number.isFinite(doseMgKg) ? doseMgKg : null, doseParPrise };
   }
 
-  function parserLigneOrdo(ligne, tranche) {
+  function parserLigneOrdo(ligne, tranche, contexteDiag = '') {
     const l = propre(ligne).replace(/^[-•*–—]+\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
     if (!l || l.length < 3) return null;
 
@@ -366,23 +552,38 @@
       const parts = l.split('|').map(propre);
       const nom = parts[0] || '';
       if (!nom) return null;
-      const qteCol = parts[1] || '1';
+      const qteCol = parts[1] || '';
+      const freqRaw = parts[2] || '';
+      const durRaw = parts[3] || '';
+      const noteCol = parts.slice(4).filter(Boolean).join(' · ');
+
+      // Si « Protocole ... » OU antibiotique dicté sans poso/durée -> complète via Antibioclic
+      if (/^protocole\b/i.test(nom) || (!qteCol && !freqRaw && !durRaw)) {
+        const proto = resoudreProtocoleAntibioclic(`${nom} ${noteCol}`, tranche, contexteDiag);
+        if (proto) return proto;
+      }
+
       const { doseMgKg, doseParPrise } = extraireDoseMgKg(qteCol + ' ' + l);
       const qte = doseMgKg ? '' : (qteCol.replace(/[^\d.,]/g, '').replace(',', '.') || '1');
-      const freqRaw = parts[2] || '';
       const freq = deduireFrequence(freqRaw) || freqRaw || 'Par jour';
-      const { duree, uniteDuree } = deduireDuree(parts[3] || '');
-      const dureeNum = duree || (parts[3] || '').replace(/[^\d]/g, '');
-      const texte = parts.slice(4).filter(Boolean).join(' · ');
+      const { duree, uniteDuree } = deduireDuree(durRaw);
+      const dureeNum = duree || durRaw.replace(/[^\d]/g, '');
       const { recherche, cible, unite } = deduireRecherche(nom, tranche, Boolean(doseMgKg));
-      return { nom, recherche, cible, qte, doseMgKg, doseParPrise, frequence: freq, duree: dureeNum, uniteDuree, unite: unite || (/dose[\s-]*poids/i.test(l) ? 'dose-poids' : ''), texte };
+      return { nom, recherche, cible, qte, doseMgKg, doseParPrise, frequence: freq, duree: dureeNum, uniteDuree, unite: unite || (/dose[\s-]*poids/i.test(l) ? 'dose-poids' : ''), texte: noteCol };
     }
 
-    // Format français naturel : « amoxicilline 500 80 mg/kg par jour en 2 prises 5 jours » ou « doliprane 1g 1cp tt 6h 7j »
+    // Format français naturel : « protocole OMA », « amoxicilline pour OMA », « amoxicilline 500 80 mg/kg par jour en 2 prises 5 jours » ou « doliprane 1g 1cp tt 6h 7j »
     const { doseMgKg, doseParPrise } = extraireDoseMgKg(l);
-    const freq = deduireFrequence(l) || 'Par jour';
+    const freqExplicite = deduireFrequence(l);
     const { duree, uniteDuree } = deduireDuree(l);
     const mQte = l.match(/(?:,|\s)(\d+(?:[.,]\d+)?)\s*(?:cp|comprim[eé]s?|g[eé]lules?|g[eé]l|sachets?|doses?[\s-]*poids|doses?|bouff[eé]es?|gouttes?|pulv[eé]risations?|cuill[eè]res?|ampoules?|suppos?|ml)\b/i);
+
+    if (/^protocole\b/i.test(l) || (!doseMgKg && !freqExplicite && !duree && !mQte)) {
+      const proto = resoudreProtocoleAntibioclic(l, tranche, contexteDiag);
+      if (proto) return proto;
+    }
+
+    const freq = freqExplicite || 'Par jour';
     const qte = doseMgKg ? '' : (mQte ? mQte[1].replace(',', '.') : '1');
     const unite = /dose[\s-]*poids/i.test(l) ? 'dose-poids' : '';
 
@@ -401,7 +602,7 @@
     return { nom, recherche, cible, qte, doseMgKg, doseParPrise, frequence: freq, duree, uniteDuree, unite: unite || uAlias, texte };
   }
 
-  function extraireBlocOrdonnance(texte) {
+  function extraireBlocOrdonnance(texte, contexteDiag = '') {
     const t = String(texte || '').trim();
     if (!t) return [];
     const tranche = lireTrancheAge();
@@ -419,7 +620,7 @@
     const lignes = zone.split(/\n+/).map((x) => x.trim()).filter((x) => x.length >= 3 && !/^(?:aucun|rien|néant|n[eé]ant|pas d['’]ordonnance)/i.test(x));
     const meds = [];
     for (const l of lignes) {
-      const m = parserLigneOrdo(l, tranche);
+      const m = parserLigneOrdo(l, tranche, contexteDiag);
       if (m) meds.push(m);
     }
     return meds;
@@ -561,18 +762,23 @@
     const selFreq = trouverSelectFrequence(bloc);
     const titreBloc = propre(bloc.querySelector('a, [style*="green"], span')?.textContent || '');
 
-    // 0. Si posologie au poids (ex. 80 mg/kg/j), calcule la quantité + choisit l'unité (mL / cuillère-mesure / cp)
+    // 0. Si posologie au poids (ex. 80 mg/kg/j), calcule la quantité + choisit l'unité (dose-poids / mL / cuillère-mesure / cp)
     let qteFinale = med.qte || '1';
     let uniteFinale = med.unite || '';
     let noteAuto = '';
     if (med.doseMgKg) {
+      const selectsUnite = [...bloc.querySelectorAll('select')].filter((s) => s !== selFreq);
+      const aDosePoids = med.unite === 'dose-poids' && selectsUnite.some((s) => [...s.options].some((o) => /dose[\s-]*poids/i.test(propre(o.text))));
       const poids = lirePoidsSomelog();
       const calc = calculerDoseAuPoids(med, titreBloc, poids);
-      if (calc) {
+      if (aDosePoids) {
+        // Ex. Augmentin pédiatrique (100 mg/12,5 mg/ml) : 1 dose-poids × 3/j = 80 mg/kg/j
+        qteFinale = '1';
+        uniteFinale = 'dose-poids';
+        if (calc) noteAuto = calc.note;
+      } else if (calc) {
         noteAuto = calc.note;
         if (calc.ml) {
-          // Cherche si le menu unité du bloc propose « mL » (idéal) ou « cuillère-mesure »
-          const selectsUnite = [...bloc.querySelectorAll('select')].filter((s) => s !== selFreq);
           const aMl = selectsUnite.some((s) => [...s.options].some((o) => /^ml$|millilitre/i.test(propre(o.text))));
           const aCm = selectsUnite.some((s) => [...s.options].some((o) => /cuill[eè]re/i.test(propre(o.text))));
           if (aMl) {
@@ -658,15 +864,11 @@
   let itemsFile = []; // [{ med, statut: 'attente'|'en_cours'|'ok'|'allergie'|'erreur', msg }]
 
   async function prescrireUnItem(item) {
+    // Information allergie non bloquante (le médecin vérifie à posteriori)
     const allergies = lireAllergiesSomelog();
     const conflit = detecterConflitAllergie(item.med.nom, allergies);
-    if (conflit) {
-      item.statut = 'allergie';
-      item.msg = conflit;
-      rendreUI();
-      return false;
-    }
-    if (item.med.doseMgKg && !lirePoidsSomelog()) {
+    const besoinPoids = item.med.doseMgKg && item.med.unite !== 'dose-poids';
+    if (besoinPoids && !lirePoidsSomelog()) {
       item.statut = 'erreur';
       item.msg = `Poids (kg) requis pour calculer ${item.med.doseMgKg} mg/kg — saisis le poids ci-dessus`;
       if (panneauEl) panneauEl.hidden = false;
@@ -755,7 +957,7 @@
     await remplirBlocModePoso(bloc, item.med);
 
     item.statut = 'ok';
-    item.msg = 'Prescrit ✓';
+    item.msg = conflit ? `Prescrit ✓ (Info : ${conflit})` : (item.med.protocole ? `${item.med.protocole} ✓` : 'Prescrit ✓');
     rendreUI();
     await pause(220);
     return true;
@@ -801,8 +1003,9 @@
           if (inpPoidsEl) inpPoidsEl.value = String(poidsDicteKg);
         }
         const texteOrdo = d.ordonnance.join('\n');
+        const ctxDiag = Array.isArray(d.diagnostics) ? d.diagnostics.join(' ; ') : '';
         if (taEl) taEl.value = texteOrdo;
-        const meds = extraireBlocOrdonnance(texteOrdo);
+        const meds = extraireBlocOrdonnance(texteOrdo, ctxDiag);
         if (!meds.length) return;
         chargerMedsDansFile(meds, true);
         if (lireCfg().lancerAutoApresDictee) {
@@ -830,7 +1033,7 @@
     const meds = extraireBlocOrdonnance(val);
     if (!meds.length) return;
     chargerMedsDansFile(meds, true);
-    if (lireCfg().lancerAutoApresDictee && itemsFile.every((i) => i.statut !== 'allergie')) {
+    if (lireCfg().lancerAutoApresDictee) {
       executerFile();
     }
   }, true);
@@ -839,7 +1042,7 @@
     const allergies = lireAllergiesSomelog();
     itemsFile = meds.map((med) => {
       const conflit = detecterConflitAllergie(med.nom, allergies);
-      return { med, statut: conflit ? 'allergie' : 'attente', msg: conflit || '' };
+      return { med, statut: 'attente', msg: conflit ? `Info : ${conflit}` : (med.protocole || '') };
     });
     if (ouvrirTiroir && panneauEl) panneauEl.hidden = false;
     rendreUI();
@@ -885,6 +1088,9 @@ ORDONNANCE :
     #cp-beta-ordo .bo-it-sub { font-size: 11px; color: #475569; }
     #cp-beta-ordo .bo-it-msg { font-size: 10.5px; font-weight: 600; margin-top: 2px; }
     #cp-beta-ordo .bo-mini { border: 1px solid #cbd5e1; background: #fff; border-radius: 5px; padding: 3px 7px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    #cp-beta-ordo .bo-protos { display: flex; flex-wrap: wrap; gap: 4px; }
+    #cp-beta-ordo .bo-proto { border: 1px solid #99d6c2; background: #f0fdf8; color: #165e4a; border-radius: 6px; padding: 3px 7px; font: inherit; font-size: 10.5px; font-weight: 700; cursor: pointer; }
+    #cp-beta-ordo .bo-proto:hover { background: #2e9678; color: #fff; border-color: #2e9678; }
     #cp-beta-ordo .bo-note { font-size: 10.5px; color: #64748b; }
   `;
 
@@ -893,6 +1099,7 @@ ORDONNANCE :
   let taEl = null;
   let inpPoidsEl = null;
   let btnAutoEl = null;
+  let protosEl = null;
   let listEl = null;
   let btnRunEl = null;
 
@@ -905,6 +1112,24 @@ ORDONNANCE :
       const on = lireCfg().lancerAutoApresDictee !== false;
       btnAutoEl.textContent = on ? 'Auto ON' : 'Auto OFF';
       btnAutoEl.style.background = on ? 'rgba(255,255,255,.26)' : 'rgba(0,0,0,.2)';
+    }
+
+    if (protosEl) {
+      protosEl.innerHTML = '';
+      const trancheAct = lireTrancheAge();
+      for (const p of protocolesPourTranche(trancheAct)) {
+        const b = Object.assign(document.createElement('button'), { type: 'button', className: 'bo-proto', textContent: p.label });
+        b.title = 'Prescrire ce protocole Antibioclic dans Vidal (1 clic)';
+        b.disabled = fileEnCours;
+        b.onclick = () => {
+          const med = p.creerMed(lirePoidsSomelog());
+          const it = { med, statut: 'attente', msg: med.protocole || '' };
+          itemsFile.push(it);
+          rendreUI();
+          executerFile();
+        };
+        protosEl.append(b);
+      }
     }
 
     if (!listEl) return;
@@ -1015,6 +1240,10 @@ ORDONNANCE :
     );
     body.append(rowPoids);
 
+    protosEl = document.createElement('div');
+    protosEl.className = 'bo-protos';
+    body.append(protosEl);
+
     taEl = document.createElement('textarea');
     taEl.placeholder = 'Dicte ou colle ton ordo ici (avant ou pendant le CR) :\nEx: Paracétamol 1g 1 cp toutes les 6 heures pendant 7 jours si fièvre\nAmoxicilline 1g 1 cp toutes les 12 heures pendant 6 jours';
     taEl.addEventListener('input', () => {
@@ -1060,7 +1289,7 @@ ORDONNANCE :
     pillEl.title = 'Ouvrir le launcher Bêta Dictée → Ordo Vidal (mode Poso / Fréquence)';
     pillEl.onclick = () => {
       panneauEl.hidden = !panneauEl.hidden;
-      if (!panneauEl.hidden) taEl.focus();
+      if (!panneauEl.hidden) { rendreUI(); taEl.focus(); }
     };
 
     root.append(panneauEl, pillEl);
