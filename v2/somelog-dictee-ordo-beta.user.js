@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.13
+// @version      0.14
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -159,7 +159,10 @@
 
   function verifierChangementPatient() {
     const c = clePatientSomelog();
-    if (c && dernierPatientCle && c !== dernierPatientCle) {
+    if (!c || c === dernierPatientCle) return;
+    const avaitPrecedent = Boolean(dernierPatientCle);
+    dernierPatientCle = c; // Mis à jour AVANT rendreUI() pour éviter toute récursion infinie !
+    if (avaitPrecedent) {
       poidsDicteKg = null;
       itemsFile = [];
       if (inpPoidsEl) inpPoidsEl.value = '';
@@ -167,11 +170,9 @@
       if (panneauEl) panneauEl.hidden = true;
       rendreUI();
     }
-    if (c) dernierPatientCle = c;
   }
 
   function lirePoidsSomelog() {
-    verifierChangementPatient();
     if (Number.isFinite(poidsDicteKg) && poidsDicteKg >= 2 && poidsDicteKg <= 200) return poidsDicteKg;
     const sources = [
       ...[...document.querySelectorAll('textarea')].filter((t) => !estUI(t)).map((t) => t.value || ''),
