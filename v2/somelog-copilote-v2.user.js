@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.30
+// @version      2.31
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -1836,24 +1836,16 @@
   }
 
   function lireInfosRegulFiche() {
-    const t = document.body?.innerText || '';
+    const t = document.body?.textContent || '';
     const mTel = t.match(/\b(0[1-9](?:[\s.-]?\d{2}){4})\b/);
     const tel = mTel ? mTel[1].replace(/[^\d]/g, '') : '';
     const telFmt = tel ? tel.replace(/(\d{2})(?=\d)/g, '$1 ').trim() : '';
     let nom = '';
-    const lignes = t.split('\n').map(propre).filter(Boolean);
-    const idxPat = lignes.findIndex((l) => /^Patient\b/i.test(l) || /^[MFH]\s+\d+\s*(?:a|ans?|m|mois)/i.test(l));
-    if (idxPat > 0) {
-      for (let i = Math.max(0, idxPat - 4); i < idxPat; i++) {
-        if (/^[A-ZÀ-Ÿ][A-ZÀ-Ÿ\s'-]{2,}\s+[A-ZÀ-Ÿa-zà-ÿ'-]{2,}$/.test(lignes[i]) && !/^(ATCD|EXAM|CAT|MT|SOS|NANTES|PATIENT)/i.test(lignes[i])) {
-          nom = lignes[i];
-          break;
-        }
-      }
-    }
+    const mNomPdf = t.match(/([A-ZÀ-Ÿ][A-ZÀ-Ÿ\s_-]+_[A-Za-zÀ-ÿ-]+)\.pdf/);
+    if (mNomPdf) nom = mNomPdf[1].replace(/_/g, ' ');
     if (!nom) {
-      const mNomPdf = t.match(/([A-ZÀ-Ÿ][A-ZÀ-Ÿ\s_-]+_[A-Za-zÀ-ÿ-]+)\.pdf/);
-      if (mNomPdf) nom = mNomPdf[1].replace(/_/g, ' ');
+      const mNomDdn = t.match(/\b([A-ZÀ-Ÿ][A-ZÀ-Ÿ'-]{2,}\s+[A-ZÀ-Ÿa-zà-ÿ'-]{2,})\s*\(\d{2}\/\d{2}\/\d{4}\)/);
+      if (mNomDdn && !/^(ATCD|EXAM|CAT|MT|SOS|NANTES|PATIENT)/i.test(mNomDdn[1])) nom = propre(mNomDdn[1]);
     }
     if (!nom && regulEtat.dernierNomFile) nom = regulEtat.dernierNomFile;
     const mAge = t.match(/\b([MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?)\b/);
@@ -1876,16 +1868,22 @@
     ) || null;
   }
 
+  const RE_VRAI_BILAN_LABO = /(?:BIOLIANCE|Laboratoire\s+de\s+Biologie|Analyses\s+Sanguines|fin\s+de\s+compte[-\s]*rendu|H[EÉ]MATOLOGIE|BIOCHIMIE|BACT[EÉ]RIOLOGIE|pr[eé]lev[eé]\s+le\s+\d{2}\/\d{2}|\d+(?:[.,]\d+)?\s*(?:g\/dL|mg\/L|mmol\/L|\/mm[3³]|G\/L|mL\/m|UI\/L|µmol\/L))/i;
+
   function trouverConteneurTexteBilan() {
-    const candidats = [...document.querySelectorAll('pre, td, div, p')].filter((el) => {
-      if (estCopilote(el)) return false;
-      if (el.dataset.cpBilanRaw === '1') return true;
-      if (!estVisibleEl(el)) return false;
-      const t = el.innerText || '';
-      if (t.length < 180 || !RE_SIGNATURE_BILAN.test(t)) return false;
-      if (el.querySelector('textarea, select')) return false;
-      return true;
-    });
+    // Pré-vérification rapide sur textContent (0 reflow) avant de scanner les nœuds
+    const bodyTxt = document.body?.textContent || '';
+    if (!RE_VRAI_BILAN_LABO.test(bodyTxt)) return null;
+    const candidats = [];
+    for (const el of document.querySelectorAll('pre, td, div, p')) {
+      if (estCopilote(el)) continue;
+      if (el.dataset.cpBilanRaw === '1') { candidats.push(el); continue; }
+      const t = el.textContent || '';
+      if (t.length < 180 || !RE_VRAI_BILAN_LABO.test(t) || !RE_SIGNATURE_BILAN.test(t)) continue;
+      if (el.querySelector('textarea, select')) continue;
+      if (!estVisibleEl(el)) continue;
+      candidats.push(el);
+    }
     const feuilles = candidats.filter((el) => !candidats.some((autre) => autre !== el && el.contains(autre)));
     return feuilles[0] || null;
   }
@@ -2203,8 +2201,8 @@
 
   function appliquerVueLisibleDansCadre(b) {
     const existant = document.getElementById('copilote-bilan-inline');
-    // Ne masque le texte original Somelog QUE si on a vraiment des mesures structurées (nbMesures > 0)
-    if (!b || b.pdfSeul || !b.conteneur || !b.conteneur.isConnected || !lireCfg().formatterBilanAuto) {
+    // Ne masque/remplace le texte original Somelog QUE si c'est un vrai bilan avec mesures structurées (nbMesures > 0) ou PDF
+    if (!b || b.pdfSeul || !b.conteneur || !b.conteneur.isConnected || !lireCfg().formatterBilanAuto || (b.nbMesures === 0 && !b.lienPdf)) {
       if (existant) existant.remove();
       for (const raw of document.querySelectorAll('[data-cp-bilan-raw="1"]')) {
         raw.style.display = '';
@@ -4159,7 +4157,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.30';
+    verSpan.textContent = 'v2.31';
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4219,7 +4217,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.30';
+    bulleMob.title = 'Copilote V2.31';
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
@@ -4360,7 +4358,7 @@
     if (surFiche && !regulEtat.forceManuel) {
       if (aComptabilitePAS()) {
         if (regulEtat.mode) fixerModeRegul(false, false);
-      } else if (aZoneRappelPatient() || (/RESULTATS D['’]EXAMENS|RAPPEL CONSEIL|DIV GENERAL/i.test(document.body?.textContent || '') && !aComptabilitePAS())) {
+      } else if (aZoneRappelPatient() || (/RESULTATS D['’]EXAMENS|RAPPEL CONSEIL/i.test(document.body?.textContent || '') && !aComptabilitePAS())) {
         if (!regulEtat.mode) fixerModeRegul(true, false);
       }
     }
