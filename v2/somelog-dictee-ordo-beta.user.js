@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.4
-// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE du lanceur Mac (--ordo), applique les protocoles Antibioclic selon l'âge Somelog et le poids, et prescrit tout seul dans Vidal (mode bleu « Poso » + Fréquence + Durée).
+// @version      0.5
+// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), remplace « OMA / Angine / Sinusite / PAC + antibiothérapie » par le protocole Antibioclic exact selon âge et poids (1ère int. par défaut, 2e int. si précisé), et prescrit tout seul dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -239,16 +239,20 @@
 
   /* =========================================================================
      BASE LOCALE ANTIBIOCLIC (ENRICHISSABLE FACILEMENT)
-     Appliquée automatiquement selon l'âge exact Somelog (<2a / 2-14a / adulte)
+     1ère intention par défaut ; 2e intention / alternatives UNIQUEMENT si précisé
      ========================================================================= */
+  const RE_2E_INT = /\b(?:2\s*(?:[eè]me|e|nde?)|deuxi[eè]me|seconde?)\s+intention\b|\ballergie\s*(?:b[eé]nigne\s*)?(?:[àa]\s*la\s*)?p[eé]ni/i;
+  const RE_CI_BETA = /\bci\s*b[eê]ta|contre[\s-]*indication\s*(?:aux\s*)?b[eê]ta/i;
+
   const PROTOCOLES_ANTIBIOCLIC = [
-    // --- OTITE MOYENNE AIGUË (MAJ Antibioclic oct 2024 / janv 2025) ---
+    // ==================== OTITE MOYENNE AIGUË (MAJ oct 2024 / janv 2025) ====================
     {
       id: 'oma-enfant-inf2',
-      label: 'OMA < 2 ans · Amox 10j',
-      tranches: ['nourrisson'], // < 2 ans (3 mois - 2 ans)
+      label: 'OMA < 2a · Amox 10j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 2,
       reMatch: /\b(?:oma|otite)\b/i,
-      reExclude: /conjonctiv|augmentin|clav/i,
+      reExclude: /conjonctiv|augmentin|clav|cefpo|orelox/i,
       creerMed: (poids) => {
         const petit = Number.isFinite(poids) && poids < 10;
         return {
@@ -258,14 +262,32 @@
           qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
           frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: '',
           texte: 'Antibioclic OMA <2 ans (80 mg/kg/j en 2 prises, 10j)',
-          protocole: 'Antibioclic · OMA 3m–2 ans',
+          protocole: 'Antibioclic · OMA 3m–2a (1ère int.)',
         };
       },
     },
     {
+      id: 'oma-enfant-inf2-2e',
+      label: 'OMA < 2a (2e int.) · Cefpo 10j',
+      intention: 2,
+      ageOk: (a) => a !== null && a < 2,
+      reMatch: /\b(?:oma|otite)\b/i,
+      creerMed: () => ({
+        nom: 'Cefpodoxime enfant 40 mg/5 ml',
+        recherche: 'cefpodoxime',
+        cible: 'cefpodoxime 40 mg/5 ml enfant susp buv',
+        qte: '1', doseMgKg: 8, doseParPrise: false, plafondMgJour: 400,
+        frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic OMA <2 ans 2e int. (8 mg/kg/j = 1 dose-poids ×2/j, 10j)',
+        protocole: 'Antibioclic · OMA <2a (2e int.)',
+      }),
+    },
+    {
       id: 'oma-conj-inf2',
-      label: 'Otite-conj < 2 ans · Augm 10j',
-      tranches: ['nourrisson'],
+      label: 'Otite-conj < 2a · Augm 10j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a !== null && a < 2,
       reMatch: /otite[\s-]*conjonctiv|conjonctiv.*otite|(?:augmentin|clav).*(?:oma|otite)|(?:oma|otite).*(?:augmentin|clav)/i,
       creerMed: () => ({
         nom: 'Augmentin 100 mg/12,5 mg/ml',
@@ -274,15 +296,16 @@
         qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
         frequence: 'Toutes les 8 heures', duree: '10', uniteDuree: 'Jour', unite: 'dose-poids',
         texte: 'Antibioclic otite-conjonctivite <2 ans (80 mg/kg/j en 3 prises = 1 dose-poids ×3/j, 10j)',
-        protocole: 'Antibioclic · Otite-conj <2 ans',
+        protocole: 'Antibioclic · Otite-conj <2a',
       }),
     },
     {
       id: 'oma-enfant-sup2',
-      label: 'OMA > 2 ans · Amox 5j',
-      tranches: ['enfant'], // 2 - 14 ans
+      label: 'OMA > 2a · Amox 5j',
+      intention: 1,
+      ageOk: (a) => a !== null && a >= 2 && a < 15,
       reMatch: /\b(?:oma|otite)\b/i,
-      reExclude: /conjonctiv|augmentin|clav|r[eé]cidiv|otorrh/i,
+      reExclude: /conjonctiv|augmentin|clav|r[eé]cidiv|otorrh|cefpo|orelox/i,
       creerMed: () => ({
         nom: 'Amoxicilline 500 mg/5 ml',
         recherche: 'amoxicilline 500',
@@ -290,13 +313,31 @@
         qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
         frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
         texte: 'Antibioclic OMA >2 ans (80 mg/kg/j en 2 prises, 5j)',
-        protocole: 'Antibioclic · OMA >2 ans',
+        protocole: 'Antibioclic · OMA >2a (1ère int.)',
+      }),
+    },
+    {
+      id: 'oma-enfant-sup2-2e',
+      label: 'OMA > 2a (2e int.) · Cefpo 5j',
+      intention: 2,
+      ageOk: (a) => a !== null && a >= 2 && a < 15,
+      reMatch: /\b(?:oma|otite)\b/i,
+      creerMed: () => ({
+        nom: 'Cefpodoxime enfant 40 mg/5 ml',
+        recherche: 'cefpodoxime',
+        cible: 'cefpodoxime 40 mg/5 ml enfant susp buv',
+        qte: '1', doseMgKg: 8, doseParPrise: false, plafondMgJour: 400,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic OMA >2 ans 2e int. (8 mg/kg/j = 1 dose-poids ×2/j, 5j)',
+        protocole: 'Antibioclic · OMA >2a (2e int.)',
       }),
     },
     {
       id: 'oma-recid-sup2',
-      label: 'OMA récid/otorr > 2 ans · 10j',
-      tranches: ['enfant'],
+      label: 'OMA récid/otorr > 2a · 10j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a !== null && a >= 2 && a < 15,
       reMatch: /(?:oma|otite).*(?:r[eé]cidiv|otorrh)|(?:r[eé]cidiv|otorrh).*(?:oma|otite)/i,
       creerMed: () => ({
         nom: 'Amoxicilline 500 mg/5 ml',
@@ -310,8 +351,10 @@
     },
     {
       id: 'oma-conj-sup2',
-      label: 'Otite-conj > 2 ans · Augm 5j',
-      tranches: ['enfant'],
+      label: 'Otite-conj > 2a · Augm 5j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a !== null && a >= 2 && a < 15,
       reMatch: /otite[\s-]*conjonctiv|conjonctiv.*otite|(?:augmentin|clav).*(?:oma|otite)|(?:oma|otite).*(?:augmentin|clav)/i,
       creerMed: () => ({
         nom: 'Augmentin 100 mg/12,5 mg/ml',
@@ -320,14 +363,16 @@
         qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
         frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
         texte: 'Antibioclic otite-conjonctivite >2 ans (80 mg/kg/j en 3 prises = 1 dose-poids ×3/j, 5j)',
-        protocole: 'Antibioclic · Otite-conj >2 ans',
+        protocole: 'Antibioclic · Otite-conj >2a',
       }),
     },
     {
       id: 'oma-adulte',
-      label: 'OMA adulte · Amox 1g ×3 · 5j',
-      tranches: ['adulte'],
+      label: 'OMA · Amox 1g ×3 · 5j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
       reMatch: /\b(?:oma|otite)\b/i,
+      reExclude: /cefurox|zinnat|cefpo|orelox|pristinam|pyostac/i,
       creerMed: () => ({
         nom: 'Amoxicilline 1 g',
         recherche: 'amoxicilline 1 g',
@@ -335,14 +380,229 @@
         qte: '1', doseMgKg: null, doseParPrise: false,
         frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
         texte: 'Antibioclic OMA adulte (3 g/j, 5j)',
-        protocole: 'Antibioclic · OMA adulte',
+        protocole: 'Antibioclic · OMA adulte (1ère int.)',
       }),
     },
-    // --- PNEUMOPATHIE AIGUË COMMUNAUTAIRE ADULTE (MAJ Antibioclic sept 2025) ---
+    {
+      id: 'oma-adulte-2e',
+      label: 'OMA (2e int.) · Céfuroxime 5j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b(?:oma|otite)\b/i,
+      creerMed: () => ({
+        nom: 'Céfuroxime 250 mg',
+        recherche: 'cefuroxime 250',
+        cible: 'cefuroxime 250 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic OMA adulte 2e int. (250 mg ×2/j, 5j)',
+        protocole: 'Antibioclic · OMA adulte (2e int.)',
+      }),
+    },
+    {
+      id: 'oma-adulte-ci',
+      label: 'OMA (CI β-lact) · Pristina 5j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b(?:oma|otite)\b/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic OMA adulte CI bêta-lactamines (1 g ×2/j, 5j)',
+        protocole: 'Antibioclic · OMA CI β-lact',
+      }),
+    },
+
+    // ==================== ANGINE TDR+ (MAJ juil 2024 / nov 2026) ====================
+    {
+      id: 'angine-enfant-inf3',
+      label: 'Angine < 3a · Pas d’ATB',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 3,
+      reMatch: /\bangine\b/i,
+      creerMed: () => ({
+        nom: 'Angine < 3 ans : pas d’antibiotique',
+        pasDatb: true,
+        protocole: 'Antibioclic · Angine <3 ans = pas d’ATB (virale)',
+      }),
+    },
+    {
+      id: 'angine-enfant-sup3',
+      label: 'Angine ≥ 3a · Amox 50mg/kg · 6j',
+      intention: 1,
+      ageOk: (a) => a !== null && a >= 3 && a < 15,
+      reMatch: /\bangine\b/i,
+      reExclude: /cefpo|orelox|clarithro|zeclar/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 50, doseParPrise: false, plafondMgJour: 2000,
+        frequence: 'Toutes les 12 heures', duree: '6', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic angine TDR+ enfant ≥3 ans (50 mg/kg/j max 2 g/j en 2 prises, 6j)',
+        protocole: 'Antibioclic · Angine ≥3a (1ère int.)',
+      }),
+    },
+    {
+      id: 'angine-enfant-sup3-2e',
+      label: 'Angine ≥ 3a (2e int.) · Cefpo 5j',
+      intention: 2,
+      ageOk: (a) => a !== null && a >= 3 && a < 15,
+      reMatch: /\bangine\b/i,
+      creerMed: () => ({
+        nom: 'Cefpodoxime enfant 40 mg/5 ml',
+        recherche: 'cefpodoxime',
+        cible: 'cefpodoxime 40 mg/5 ml enfant susp buv',
+        qte: '1', doseMgKg: 8, doseParPrise: false, plafondMgJour: 400,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic angine enfant 2e int. (8 mg/kg/j = 1 dose-poids ×2/j, 5j)',
+        protocole: 'Antibioclic · Angine ≥3a (2e int.)',
+      }),
+    },
+    {
+      id: 'angine-enfant-sup3-ci',
+      label: 'Angine ≥ 3a (CI β-lact) · Clarithro 5j',
+      intention: 3,
+      ageOk: (a) => a !== null && a >= 3 && a < 15,
+      reMatch: /\bangine\b/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine enfant 25 mg/ml',
+        recherche: 'clarithromycine',
+        cible: 'clarithromycine 25 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 15, doseParPrise: false, plafondMgJour: 500,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic angine enfant CI bêta-lactamines (15 mg/kg/j max 500 mg/j = 1 dose-poids ×2/j, 5j)',
+        protocole: 'Antibioclic · Angine ≥3a (CI β-lact)',
+      }),
+    },
+    {
+      id: 'angine-adulte',
+      label: 'Angine · Amox 1g ×2 · 6j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bangine\b/i,
+      reExclude: /cefurox|zinnat|cefpo|orelox|clarithro|zeclar/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '6', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic angine TDR+ adulte (1 g ×2/j, 6j)',
+        protocole: 'Antibioclic · Angine adulte (1ère int.)',
+      }),
+    },
+    {
+      id: 'angine-adulte-2e',
+      label: 'Angine (2e int.) · Céfuroxime 4j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bangine\b/i,
+      creerMed: () => ({
+        nom: 'Céfuroxime 250 mg',
+        recherche: 'cefuroxime 250',
+        cible: 'cefuroxime 250 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '4', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic angine adulte 2e int. (250 mg ×2/j, 4j)',
+        protocole: 'Antibioclic · Angine adulte (2e int.)',
+      }),
+    },
+    {
+      id: 'angine-adulte-ci',
+      label: 'Angine (CI β-lact) · Clarithro 250 5j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bangine\b/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine 250 mg',
+        recherche: 'clarithromycine 250',
+        cible: 'clarithromycine 250 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic angine adulte CI bêta-lactamines (250 mg ×2/j, 5j)',
+        protocole: 'Antibioclic · Angine adulte (CI β-lact)',
+      }),
+    },
+
+    // ==================== SINUSITE AIGUË MAXILLAIRE ADULTE (MAJ juil 2024) ====================
+    {
+      id: 'sinusite-adulte',
+      label: 'Sinusite · Amox 1g ×3 · 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bsinusite\b/i,
+      reExclude: /augmentin|clav|dentaire|[eé]chec|cefurox|zinnat|cefpo|pristinam|pyostac/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite maxillaire adulte (1 g ×3/j, 7j)',
+        protocole: 'Antibioclic · Sinusite (1ère int.)',
+      }),
+    },
+    {
+      id: 'sinusite-adulte-2e',
+      label: 'Sinusite (2e int./dent.) · Augm 7j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bsinusite\b/i,
+      reExclude: /cefurox|zinnat|cefpo|pristinam|pyostac/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite 2e int. / origine dentaire (1 g ×3/j, 7j)',
+        protocole: 'Antibioclic · Sinusite (2e int.)',
+      }),
+    },
+    {
+      id: 'sinusite-adulte-allergie',
+      label: 'Sinusite (all. péni) · Céfurox 5j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /sinusite.*(?:allerg|c[eé]furox|zinnat)|(?:c[eé]furox|zinnat).*sinusite/i,
+      creerMed: () => ({
+        nom: 'Céfuroxime 250 mg',
+        recherche: 'cefuroxime 250',
+        cible: 'cefuroxime 250 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite allergie bénigne péni (250 mg ×2/j, 5j)',
+        protocole: 'Antibioclic · Sinusite (all. péni)',
+      }),
+    },
+    {
+      id: 'sinusite-adulte-ci',
+      label: 'Sinusite (CI β-lact) · Pristina 4j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bsinusite\b/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '4', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite CI bêta-lactamines (1 g ×2/j, 4j)',
+        protocole: 'Antibioclic · Sinusite (CI β-lact)',
+      }),
+    },
+
+    // ==================== PNEUMOPATHIE AIGUË COMMUNAUTAIRE ADULTE (MAJ sept 2025) ====================
     {
       id: 'pac-adulte-amox',
       label: 'PAC · Amox 1g ×3 · 7j',
-      tranches: ['adulte'],
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
       reMatch: /\b(?:pac|pneumopathie|pneumonie)\b/i,
       reExclude: /augmentin|clav|comorb|grippe|clarithro|macrolid|atypique|[eé]chec/i,
       creerMed: () => ({
@@ -352,14 +612,16 @@
         qte: '1', doseMgKg: null, doseParPrise: false,
         frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
         texte: '7j max (arrêt possible à J5 si stabilité clinique)',
-        protocole: 'Antibioclic · PAC sans comorb',
+        protocole: 'Antibioclic · PAC (1ère int.)',
       }),
     },
     {
       id: 'pac-adulte-augm',
-      label: 'PAC comorb · Augm 1g ×3 · 7j',
-      tranches: ['adulte'],
-      reMatch: /(?:pac|pneumopathie|pneumonie).*(?:augmentin|clav|comorb|grippe)|(?:augmentin|clav).*(?:pac|pneumopathie|pneumonie)/i,
+      label: 'PAC (2e int./comorb) · Augm 7j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b(?:pac|pneumopathie|pneumonie)\b/i,
+      reExclude: /clarithro|macrolid|atypique/i,
       creerMed: () => ({
         nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
         recherche: 'augmentin',
@@ -367,13 +629,15 @@
         qte: '1', doseMgKg: null, doseParPrise: false,
         frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
         texte: '7j max (arrêt possible à J5 si stabilité clinique)',
-        protocole: 'Antibioclic · PAC comorb/grippe',
+        protocole: 'Antibioclic · PAC comorb/2e int.',
       }),
     },
     {
       id: 'pac-adulte-clarithro',
-      label: 'PAC atypique · Clarithro 500 ×2 · 7j',
-      tranches: ['adulte'],
+      label: 'PAC (atypique) · Clarithro 500 7j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a === null || a >= 15,
       reMatch: /(?:pac|pneumopathie|pneumonie).*(?:clarithro|atypique|[eé]chec)|clarithro.*(?:pac|pneumopathie|pneumonie)/i,
       creerMed: () => ({
         nom: 'Clarithromycine 500 mg',
@@ -387,17 +651,32 @@
     },
   ];
 
-  function protocolesPourTranche(tranche) {
-    return PROTOCOLES_ANTIBIOCLIC.filter((p) => p.tranches.includes(tranche));
+  function protocolesPourAge(ageAns) {
+    return PROTOCOLES_ANTIBIOCLIC.filter((p) => p.ageOk(ageAns));
   }
 
-  function resoudreProtocoleAntibioclic(texteLigne, tranche, contexteDiag = '') {
+  function resoudreProtocoleAntibioclic(texteLigne, _tranche, contexteDiag = '') {
     const plein = `${texteLigne || ''} ${contexteDiag || ''}`.trim();
     if (!plein) return null;
-    const candidats = protocolesPourTranche(tranche);
-    // Privilégie d'abord les protocoles spécifiques (otite-conjonctivite, récidivante, PAC comorb/clarithro)
-    const ordonnes = [...candidats].sort((a, b) => (a.reExclude ? 1 : 0) - (b.reExclude ? 1 : 0));
-    for (const p of ordonnes) {
+    const ageAns = lireAgeAns();
+    const candidats = protocolesPourAge(ageAns);
+
+    // 1. Cas cliniques spécifiques explicitement nommés (otite-conjonctivite, récidivante, sinusite allergie péni, PAC atypique, dentaire…)
+    for (const p of candidats) {
+      if (p.specifique && p.reMatch.test(plein) && (!p.reExclude || !p.reExclude.test(plein))) {
+        return p.creerMed(lirePoidsSomelog());
+      }
+    }
+
+    // 2. Détermine l'intention demandée : 1ère intention PAR DÉFAUT, 2e intention UNIQUEMENT si explicitement précisée
+    const veutCI = RE_CI_BETA.test(plein) || /\b(?:pristinam|pyostac)/i.test(texteLigne || '');
+    const veut2e = RE_2E_INT.test(plein)
+      || /\b(?:dentaire|comorb|grippe|[eé]chec)\b/i.test(texteLigne || '')
+      || /\b(?:c[eé]furox|zinnat|cefpo|orelox|augmentin|clav|clarithro)\b/i.test(texteLigne || '');
+    const intentionCible = veutCI ? 3 : veut2e ? 2 : 1;
+
+    for (const p of candidats) {
+      if (p.specifique || p.intention !== intentionCible) continue;
       if (p.reMatch.test(plein) && (!p.reExclude || !p.reExclude.test(plein))) {
         return p.creerMed(lirePoidsSomelog());
       }
@@ -474,6 +753,10 @@
     { re: /amoxicilline\s*500|amox\s*500/i, recherche: 'amoxicilline 500', cible: 'amoxicilline 500 mg gel' },
     { re: /augmentin\s*1\s*g|amox.*clav.*1\s*g/i, recherche: 'augmentin', cible: 'amoxicilline acide clavulanique 1 g 125 mg' },
     { re: /clarithromycine\s*500|zeclar\s*500/i, recherche: 'clarithromycine 500', cible: 'clarithromycine 500 mg cp' },
+    { re: /clarithromycine\s*250|zeclar\s*250/i, recherche: 'clarithromycine 250', cible: 'clarithromycine 250 mg cp' },
+    { re: /c[eé]furoxime\s*250|zinnat\s*250/i, recherche: 'cefuroxime 250', cible: 'cefuroxime 250 mg cp' },
+    { re: /cefpodoxime\s*100|orelox\s*100/i, recherche: 'cefpodoxime 100', cible: 'cefpodoxime 100 mg cp' },
+    { re: /pristinamycine|pyostacine/i, recherche: 'pyostacine', cible: 'pyostacine 500 mg cp' },
     { re: /ibuprof[eè]ne\s*400|advil\s*400/i, recherche: 'ibuprofene 400', cible: 'ibuprofene 400 mg cp' },
     { re: /ibuprof[eè]ne\s*200|advil\s*200/i, recherche: 'ibuprofene 200', cible: 'ibuprofene 200 mg cp' },
     { re: /fosfomycine|monuril/i, recherche: 'fosfomycine', cible: 'fosfomycine 3 g' },
@@ -557,8 +840,8 @@
       const durRaw = parts[3] || '';
       const noteCol = parts.slice(4).filter(Boolean).join(' · ');
 
-      // Si « Protocole ... » OU antibiotique dicté sans poso/durée -> complète via Antibioclic
-      if (/^protocole\b/i.test(nom) || (!qteCol && !freqRaw && !durRaw)) {
+      // Si « Protocole ... » / « antibiothérapie » OU antibiotique dicté sans poso/durée -> complète via Antibioclic
+      if (/^protocole\b|\b(?:antibioth[eé]rapie|antibio(?:tique)?|atb)\b/i.test(nom) || (!qteCol && !freqRaw && !durRaw)) {
         const proto = resoudreProtocoleAntibioclic(`${nom} ${noteCol}`, tranche, contexteDiag);
         if (proto) return proto;
       }
@@ -578,7 +861,7 @@
     const { duree, uniteDuree } = deduireDuree(l);
     const mQte = l.match(/(?:,|\s)(\d+(?:[.,]\d+)?)\s*(?:cp|comprim[eé]s?|g[eé]lules?|g[eé]l|sachets?|doses?[\s-]*poids|doses?|bouff[eé]es?|gouttes?|pulv[eé]risations?|cuill[eè]res?|ampoules?|suppos?|ml)\b/i);
 
-    if (/^protocole\b/i.test(l) || (!doseMgKg && !freqExplicite && !duree && !mQte)) {
+    if (/^protocole\b|\b(?:antibioth[eé]rapie|antibio(?:tique)?|atb)\b/i.test(l) || (!doseMgKg && !freqExplicite && !duree && !mQte)) {
       const proto = resoudreProtocoleAntibioclic(l, tranche, contexteDiag);
       if (proto) return proto;
     }
@@ -864,6 +1147,13 @@
   let itemsFile = []; // [{ med, statut: 'attente'|'en_cours'|'ok'|'allergie'|'erreur', msg }]
 
   async function prescrireUnItem(item) {
+    if (item.med.pasDatb) {
+      item.statut = 'erreur';
+      item.msg = item.med.protocole || 'Antibioclic : pas d’antibiotique recommandé pour cet âge';
+      if (panneauEl) panneauEl.hidden = false;
+      rendreUI();
+      return false;
+    }
     // Information allergie non bloquante (le médecin vérifie à posteriori)
     const allergies = lireAllergiesSomelog();
     const conflit = detecterConflitAllergie(item.med.nom, allergies);
@@ -1103,6 +1393,8 @@ ORDONNANCE :
   let listEl = null;
   let btnRunEl = null;
 
+  let montrer2eInt = false;
+
   function rendreUI() {
     if (!pillEl) return;
     const enAtt = itemsFile.filter((i) => i.statut === 'attente' || i.statut === 'en_cours').length;
@@ -1116,9 +1408,11 @@ ORDONNANCE :
 
     if (protosEl) {
       protosEl.innerHTML = '';
-      const trancheAct = lireTrancheAge();
-      for (const p of protocolesPourTranche(trancheAct)) {
+      const tous = protocolesPourAge(lireAgeAns());
+      const affiches = montrer2eInt ? tous : tous.filter((p) => p.intention === 1);
+      for (const p of affiches) {
         const b = Object.assign(document.createElement('button'), { type: 'button', className: 'bo-proto', textContent: p.label });
+        if (p.intention > 1) { b.style.borderColor = '#cbd5e1'; b.style.background = '#f8fafc'; b.style.color = '#334155'; }
         b.title = 'Prescrire ce protocole Antibioclic dans Vidal (1 clic)';
         b.disabled = fileEnCours;
         b.onclick = () => {
@@ -1129,6 +1423,14 @@ ORDONNANCE :
           executerFile();
         };
         protosEl.append(b);
+      }
+      if (tous.some((p) => p.intention > 1)) {
+        const b2 = Object.assign(document.createElement('button'), {
+          type: 'button', className: 'bo-proto', textContent: montrer2eInt ? '− 2e int.' : '+ 2e int.',
+        });
+        b2.style.cssText = 'border:1px dashed #94a3b8;background:#fff;color:#475569;border-radius:6px;padding:3px 7px;font:inherit;font-size:10.5px;font-weight:700;cursor:pointer';
+        b2.onclick = () => { montrer2eInt = !montrer2eInt; rendreUI(); };
+        protosEl.append(b2);
       }
     }
 
