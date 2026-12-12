@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bloc CR · Somelog</title>
+  <style>
+    :root {
+      --green: #2e9678;
+      --green-dark: #247a61;
+      --green-soft: #e8f6ee;
+      --border: #dce3ec;
+      --bg: #f4f6f9;
+      --text: #1d2a3a;
+      --muted: #64748b;
+      --amber-bg: #fffbeb;
+      --amber-tx: #92400e;
+      --amber-bd: #fde68a;
+      --red: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--bg); }
+    .app { display: flex; flex-direction: column; height: 100%; }
+
+    /* Header */
+    .head {
+      background: var(--green); color: #fff; padding: 9px 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      box-shadow: 0 2px 6px rgba(0,0,0,.1);
+    }
+    .head-left { display: flex; align-items: baseline; gap: 10px; }
+    .head h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: .01em; }
+    .head .stats { font-size: 12px; opacity: .9; }
+    .head-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .hbtn {
+      border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.16); color: #fff;
+      border-radius: 7px; padding: 6px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .hbtn:hover { background: rgba(255,255,255,.26); }
+    .hbtn.solid { background: #fff; color: var(--green-dark); border-color: #fff; font-weight: 700; }
+    .hbtn.solid:hover { background: #f0fdf4; }
+
+    /* Main 2 columns */
+    .main { flex: 1; display: grid; grid-template-columns: 310px 1fr; min-height: 0; }
+    @media (max-width: 780px) {
+      .main { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
+    }
+
+    /* Sidebar list */
+    .side {
+      background: #fff; border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .side-top { padding: 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+    .filters { display: flex; gap: 4px; }
+    .fbtn {
+      flex: 1; border: 1px solid var(--border); background: #f8fafc; color: #475569;
+      border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .fbtn.act { background: var(--green-soft); border-color: var(--green); color: var(--green-dark); }
+    .search {
+      width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px;
+      font: inherit; font-size: 12px; outline: none;
+    }
+    .search:focus { border-color: var(--green); }
+
+    .list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+    .empty { padding: 24px 12px; text-align: center; color: var(--muted); font-size: 12.5px; }
+
+    .card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: #fff;
+      cursor: pointer; display: flex; flex-direction: column; gap: 4px; transition: border-color .12s, background .12s;
+    }
+    .card:hover { border-color: #94a3b8; }
+    .card.sel { border-color: var(--green); background: #f4fbf8; box-shadow: 0 0 0 1px var(--green); }
+    .card.done { opacity: .78; }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .card-title { font-weight: 700; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-time { font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .card-prev { font-size: 11.5px; color: #475569; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px; }
+    .tag {
+      font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+      border: 1px solid var(--amber-bd); background: var(--amber-bg); color: var(--amber-tx);
+    }
+    .tag.ok { background: var(--green-soft); border-color: #9dd9b6; color: #166534; }
+    .mini-copy {
+      border: 1px solid var(--border); background: #fff; color: var(--green-dark);
+      border-radius: 5px; padding: 2px 7px; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .mini-copy:hover { border-color: var(--green); background: var(--green-soft); }
+
+    /* Editor */
+    .ed { display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; gap: 9px; }
+    .ed-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .inp-repere {
+      flex: 1; min-width: 180px; border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px;
+      background: #fff; font: inherit; font-weight: 600; font-size: 13px; outline: none;
+    }
+    .inp-repere:focus { border-color: var(--green); }
+    .save-ind { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+
+    .area-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; background: #fff; border: 1.5px solid var(--border); border-radius: 9px; overflow: hidden; }
+    .area-wrap:focus-within { border-color: var(--green); }
+    textarea {
+      flex: 1; width: 100%; border: 0; padding: 12px 14px; resize: none; outline: none;
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--text);
+    }
+    .area-bar {
+      padding: 6px 10px; background: #f8fafc; border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
+    }
+    .chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .chip { background: #e2e8f0; color: #334155; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .chip.ok { background: var(--green-soft); color: #166534; }
+    .chip.warn { background: #fef2f2; color: var(--red); }
+
+    .ed-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      border-radius: 7px; padding: 8px 12px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: #f8fafc; border-color: #94a3b8; }
+    .btn.primary { background: var(--green); border-color: var(--green); color: #fff; font-weight: 700; }
+    .btn.primary:hover { background: var(--green-dark); }
+    .btn.sec { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+    .btn.sec:hover { background: #dbeafe; }
+    .btn.danger { color: var(--red); border-color: #fecaca; margin-left: auto; }
+    .btn.danger:hover { background: #fef2f2; }
+
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; background: #0f172a; color: #fff;
+      padding: 8px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+      box-shadow: 0 6px 18px rgba(0,0,0,.22); opacity: 0; pointer-events: none; transition: opacity .15s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="head">
+      <div class="head-left">
+        <h1>Bloc CR · Somelog</h1>
+        <span class="stats" id="stats"></span>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="hbtn solid" id="btnNew" title="Nouveau CR (Alt+N)">+ Nouveau CR</button>
+        <button type="button" class="hbtn" id="btnExport" title="Télécharger une sauvegarde texte de tous les CR">Exporter .txt</button>
+        <button type="button" class="hbtn" id="btnPurge" title="Supprimer les CR déjà marqués collés">Purger collés</button>
+      </div>
+    </header>
+
+    <div class="main">
+      <aside class="side">
+        <div class="side-top">
+          <div class="filters">
+            <button type="button" class="fbtn act" data-f="attente">À coller</button>
+            <button type="button" class="fbtn" data-f="tous">Tous</button>
+            <button type="button" class="fbtn" data-f="colles">Collés</button>
+          </div>
+          <input type="search" class="search" id="search" placeholder="Rechercher un CR…" />
+        </div>
+        <div class="list" id="list"></div>
+      </aside>
+
+      <main class="ed" id="editor">
+        <div class="ed-top">
+          <input type="text" class="inp-repere" id="inpRepere" placeholder="Repère rapide (ex. H 45a angine, Mme X…) — facultatif" />
+          <span class="save-ind" id="saveInd">100 % local · auto-sauvegardé</span>
+        </div>
+
+        <div class="area-wrap">
+          <textarea id="txtCr" placeholder="Dicte ou colle ton CR ici…&#10;&#10;Astuce : si tu utilises le format EXAMEN : / CONDUITE À TENIR : / DIAGNOSTIC :, un seul collage dans EXAM sur Somelog répartit tout automatiquement via Copilote V2."></textarea>
+          <div class="area-bar">
+            <div class="chips" id="chips"></div>
+            <button type="button" class="mini-copy" id="btnTrame" title="Insérer les titres EXAMEN / CONDUITE À TENIR / DIAGNOSTIC">+ Trame EXAM/CAT/DIAG</button>
+          </div>
+        </div>
+
+        <div class="ed-actions">
+          <button type="button" class="btn primary" id="btnCopyAll">Copier pour Somelog</button>
+          <button type="button" class="btn sec" id="btnCopyExam" hidden>Copier EXAM</button>
+          <button type="button" class="btn sec" id="btnCopyCat" hidden>Copier CAT</button>
+          <button type="button" class="btn" id="btnToggleDone">Marquer collé</button>
+          <button type="button" class="btn danger" id="btnDel">Supprimer</button>
+        </div>
+      </main>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      'use strict';
+      const STORAGE_KEY = 'bloc-cr-somelog-v1';
+
+      const $ = (id) => document.getElementById(id);
+      const listEl = $('list');
+      const statsEl = $('stats');
+      const searchEl = $('search');
+      const inpRepere = $('inpRepere');
+      const txtCr = $('txtCr');
+      const chipsEl = $('chips');
+      const saveInd = $('saveInd');
+      const btnCopyAll = $('btnCopyAll');
+      const btnCopyExam = $('btnCopyExam');
+      const btnCopyCat = $('btnCopyCat');
+      const btnToggleDone = $('btnToggleDone');
+      const toastEl = $('toast');
+
+      let filtre = 'attente';
+      let notes = charger();
+      let selId = notes[0]?.id || null;
+      let toastTimer = null;
+
+      function charger() {
+        try {
+          const arr = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+          return Array.isArray(arr) ? arr : [];
+        } catch { return []; }
+      }
+      function sauver() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(notes)); } catch { /* quota */ }
+        saveInd.textContent = 'Sauvegardé · ' + heure(Date.now());
+      }
+      function toast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1800);
+      }
+      function heure(ts) {
+        const d = new Date(ts);
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      }
+      function dateCourte(ts) {
+        const d = new Date(ts);
+        const auj = new Date().toDateString() === d.toDateString();
+        return auj ? heure(ts) : d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) + ' ' + heure(ts);
+      }
+
+      function parserDictee(texte) {
+        const re = /^[ \t]*\*{0,2}(EXAMEN(?: CLINIQUE)?|OBSERVATION|CONDUITE [ÀA] TENIR|CAT|DIAGNOSTICS?(?: RETENUS?)?)[ \t]*\*{0,2}[ \t]*:[ \t]*\*{0,2}[ \t]*(.*)$/gim;
+        const matches = [...(texte || '').matchAll(re)];
+        if (!matches.length) return { examen: (texte || '').trim(), cat: '', diag: '', structure: false };
+        let examen = '', cat = '', diag = '';
+        for (let i = 0; i < matches.length; i++) {
+          const m = matches[i];
+          const fin = i + 1 < matches.length ? matches[i + 1].index : texte.length;
+          const contenu = (m[2] + texte.slice(m.index + m[0].length, fin)).trim();
+          const cle = m[1].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          if (cle.startsWith('exam') || cle.startsWith('observ')) examen = examen ? examen + '\n' + contenu : contenu;
+          else if (cle.startsWith('conduite') || cle === 'cat') cat = cat ? cat + '\n' + contenu : contenu;
+          else if (cle.startsWith('diagnostic')) diag = diag ? diag + '\n' + contenu : contenu;
+        }
+        return { examen, cat, diag, structure: Boolean(cat || diag) };
+      }
+
+      async function copierTexte(texte, label) {
+        if (!texte || !texte.trim()) return toast('Rien à copier');
+        try {
+          await navigator.clipboard.writeText(texte);
+        } catch {
+          const tmp = document.createElement('textarea');
+          tmp.value = texte;
+          document.body.appendChild(tmp);
+          tmp.select();
+          document.execCommand('copy');
+          tmp.remove();
+        }
+        toast(label || 'Copié dans le presse-papiers ✓');
+      }
+
+      function creerNote() {
+        const n = {
+          id: 'cr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          repere: '',
+          texte: '',
+          colle: false,
+        };
+        notes.unshift(n);
+        selId = n.id;
+        if (filtre === 'colles') filtre = 'attente';
+        sauver();
+        rendre();
+        txtCr.focus();
+      }
+
+      function noteCourante() {
+        return notes.find((n) => n.id === selId) || null;
+      }
+
+      function titreNote(n) {
+        if (n.repere && n.repere.trim()) return n.repere.trim();
+        const l = (n.texte || '').split('\n').map((s) => s.trim()).find(Boolean);
+        return l ? l.slice(0, 38) : 'CR sans titre';
+      }
+
+      function majInfosEditeur(n) {
+        if (!n) {
+          chipsEl.innerHTML = '';
+          btnCopyExam.hidden = true;
+          btnCopyCat.hidden = true;
+          return;
+        }
+        const p = parserDictee(n.texte);
+        chipsEl.innerHTML = '';
+        const addChip = (txt, cls = '') => {
+          const s = document.createElement('span');
+          s.className = 'chip' + (cls ? ' ' + cls : '');
+          s.textContent = txt;
+          chipsEl.appendChild(s);
+        };
+        addChip(`${(n.texte || '').length} car.`);
+        if (p.structure) {
+          addChip(`EXAM ${p.examen.length}/1500`, p.examen.length > 1500 ? 'warn' : 'ok');
+          if (p.cat) addChip(`CAT ${p.cat.length}/1000`, p.cat.length > 1000 ? 'warn' : 'ok');
+          if (p.diag) addChip('DIAG détecté', 'ok');
+        }
+        btnCopyExam.hidden = !p.structure || !p.examen;
+        btnCopyCat.hidden = !p.structure || !p.cat;
+        btnToggleDone.textContent = n.colle ? 'Remettre à coller' : 'Marquer collé';
+      }
+
+      function rendreListe() {
+        const q = (searchEl.value || '').trim().toLowerCase();
+        const att = notes.filter((n) => !n.colle).length;
+        statsEl.textContent = `${att} à coller · ${notes.length} au total`;
+
+        document.querySelectorAll('.fbtn').forEach((b) => {
+          b.classList.toggle('act', b.dataset.f === filtre);
+        });
+
+        const visibles = notes.filter((n) => {
+          if (filtre === 'attente' && n.colle) return false;
+          if (filtre === 'colles' && !n.colle) return false;
+          if (q && !(n.repere + ' ' + n.texte).toLowerCase().includes(q)) return false;
+          return true;
+        });
+
+        listEl.innerHTML = '';
+        if (!visibles.length) {
+          const e = document.createElement('div');
+          e.className = 'empty';
+          e.textContent = filtre === 'attente' ? 'Aucun CR en attente. Clique « + Nouveau CR » pour dicter.' : 'Aucun CR dans cette vue.';
+          listEl.appendChild(e);
+          return;
+        }
+
+        for (const n of visibles) {
+          const card = document.createElement('div');
+          card.className = 'card' + (n.id === selId ? ' sel' : '') + (n.colle ? ' done' : '');
+          card.onclick = () => { selId = n.id; rendre(); };
+
+          const top = document.createElement('div');
+          top.className = 'card-top';
+          const t = document.createElement('span');
+          t.className = 'card-title';
+          t.textContent = titreNote(n);
+          const tm = document.createElement('span');
+          tm.className = 'card-time';
+          tm.textContent = dateCourte(n.createdAt);
+          top.append(t, tm);
+
+          const prev = document.createElement('div');
+          prev.className = 'card-prev';
+          prev.textContent = (n.texte || '').trim() || '(vide)';
+
+          const foot = document.createElement('div');
+          foot.className = 'card-foot';
+          const tag = document.createElement('span');
+          tag.className = 'tag' + (n.colle ? ' ok' : '');
+          tag.textContent = n.colle ? 'Collé ✓' : 'À coller';
+
+          const bCp = document.createElement('button');
+          bCp.type = 'button';
+          bCp.className = 'mini-copy';
+          bCp.textContent = 'Copier';
+          bCp.onclick = async (ev) => {
+            ev.stopPropagation();
+            await copierTexte(n.texte, 'CR copié — prêt à coller dans Somelog ✓');
+            if (!n.colle && (n.texte || '').trim()) {
+              n.colle = true;
+              sauver();
+              rendre();
+            }
+          };
+          foot.append(tag, bCp);
+          card.append(top, prev, foot);
+          listEl.appendChild(card);
+        }
+      }
+
+      function rendre() {
+        if (!notes.length) creerNote();
+        if (!noteCourante()) selId = notes[0].id;
+        const n = noteCourante();
+        inpRepere.value = n.repere || '';
+        txtCr.value = n.texte || '';
+        majInfosEditeur(n);
+        rendreListe();
+      }
+
+      inpRepere.addEventListener('input', () => {
+        const n = noteCourante();
+        if (!n) return;
+        n.repere = inpRepere.value;
+        n.updatedAt = Date.now();
+        sauver();
+        rendreListe();
+      });
+
+      txtCr.addEventListener('input', () => {
+        const n = noteCourante();
+        if (!n) return;
+        n.texte = txtCr.value;
+        n.updatedAt = Date.now();
+        sauver();
+        majInfosEditeur(n);
+        rendreListe();
+      });
+
+      $('btnNew').onclick = creerNote;
+      $('btnTrame').onclick = () => {
+        const n = noteCourante();
+        if (!n) return;
+        const trame = 'EXAMEN :\n\n\nCONDUITE À TENIR :\n\n\nDIAGNOSTIC :\n';
+        n.texte = n.texte.trim() ? n.texte + '\n\n' + trame : trame;
+        txtCr.value = n.texte;
+        sauver();
+        majInfosEditeur(n);
+        txtCr.focus();
+      };
+
+      btnCopyAll.onclick = async () => {
+        const n = noteCourante();
+        if (!n) return;
+        await copierTexte(n.texte, 'CR complet copié — colle dans EXAM sur Somelog ✓');
+        if ((n.texte || '').trim() && !n.colle) {
+          n.colle = true;
+          sauver();
+          rendre();
+        }
+      };
+
+      btnCopyExam.onclick = async () => {
+        const n = noteCourante();
+        if (!n) return;
+        await copierTexte(parserDictee(n.texte).examen, 'EXAM copié ✓');
+      };
+
+      btnCopyCat.onclick = async () => {
+        const n = noteCourante();
+        if (!n) return;
+        await copierTexte(parserDictee(n.texte).cat, 'CAT copiée ✓');
+      };
+
+      btnToggleDone.onclick = () => {
+        const n = noteCourante();
+        if (!n) return;
+        n.colle = !n.colle;
+        sauver();
+        rendre();
+      };
+
+      $('btnDel').onclick = () => {
+        const n = noteCourante();
+        if (!n) return;
+        if ((n.texte || '').trim() && !window.confirm('Supprimer ce CR ?')) return;
+        notes = notes.filter((x) => x.id !== n.id);
+        selId = notes[0]?.id || null;
+        sauver();
+        rendre();
+      };
+
+      $('btnPurge').onclick = () => {
+        const nb = notes.filter((n) => n.colle).length;
+        if (!nb) return toast('Aucun CR collé à purger');
+        if (!window.confirm(`Supprimer les ${nb} CR déjà marqués collés ?`)) return;
+        notes = notes.filter((n) => !n.colle);
+        selId = notes[0]?.id || null;
+        sauver();
+        rendre();
+        toast(`${nb} CR purgés`);
+      };
+
+      $('btnExport').onclick = () => {
+        const contenu = notes.map((n) => [
+          `=== ${dateCourte(n.createdAt)} | ${titreNote(n)} | ${n.colle ? 'COLLÉ' : 'À COLLER'} ===`,
+          (n.texte || '').trim(),
+          '',
+        ].join('\n')).join('\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([contenu], { type: 'text/plain;charset=utf-8' }));
+        a.download = `bloc-cr-somelog-${new Date().toISOString().slice(0, 10)}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      };
+
+      document.querySelectorAll('.fbtn').forEach((b) => {
+        b.onclick = () => { filtre = b.dataset.f; rendreListe(); };
+      });
+      searchEl.addEventListener('input', rendreListe);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); creerNote(); }
+      });
+
+      rendre();
+    })();
+  </script>
+</body>
+</html>
