@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.2
-// @description  Launcher bêta indépendant (sans toucher aux scripts V2 de prod) : reçoit automatiquement la section ORDONNANCE du lanceur Mac « Lancer dictée V2 + ORDO (bêta) » (127.0.0.1:8914/dictee) ou saisie manuelle, et remplit Vidal en mode bleu « Poso » + Fréquence + Durée + contrôle allergies.
+// @version      0.3
+// @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE du lanceur Mac (--ordo) et prescrit TOUT SEUL dans Vidal en mode bleu « Poso » + Fréquence + Durée, avec calcul auto pédiatrique mg/kg/j selon le poids et contrôle allergies.
 // @match        https://somenor.net/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -21,8 +21,8 @@
   const CLE_CFG = 'cp-beta-ordo-cfg';
 
   const DEFAUT_CFG = {
-    ecouterDicteeExam: true, // détecte automatiquement un bloc ORDONNANCE : collé dans EXAM (propose 1-clic, ne prescrit jamais sans feu vert)
-    lancerAutoApresDictee: false, // false = propose la file prête à lancer en 1 clic (sécurité bêta) ; true = lance direct si 0 allergie
+    ecouterDicteeExam: true,
+    lancerAutoApresDictee: true, // lance automatiquement dans Vidal dès réception d'une dictée (hors allergie ou poids manquant)
   };
   const lireCfg = () => {
     try { return { ...DEFAUT_CFG, ...JSON.parse(localStorage.getItem(CLE_CFG) || '{}') }; }
@@ -118,6 +118,96 @@
   /* =========================================================================
      CONTEXTE PATIENT (TRANCHE D'ÂGE + ALLERGIES SOMELOG — ZÉRO IDENTITÉ)
      ========================================================================= */
+  let poidsDicteKg = null;
+  let dernierPatientCle = '';
+
+  function clePatientSomelog() {
+    const m = (document.body?.innerText || '').match(/\(\d{2}\/\d{2}\/\d{4}\)/);
+    return m ? m[0] : '';
+  }
+
+  function verifierChangementPatient() {
+    const c = clePatientSomelog();
+    if (c && dernierPatientCle && c !== dernierPatientCle) {
+      poidsDicteKg = null;
+      if (inpPoidsEl) inpPoidsEl.value = '';
+    }
+    if (c) dernierPatientCle = c;
+  }
+
+  function lirePoidsSomelog() {
+    verifierChangementPatient();
+    if (Number.isFinite(poidsDicteKg) && poidsDicteKg >= 2 && poidsDicteKg <= 200) return poidsDicteKg;
+    const sources = [
+      ...[...document.querySelectorAll('textarea')].filter((t) => !estUI(t)).map((t) => t.value || ''),
+      document.body?.innerText || '',
+    ];
+    for (const s of sources) {
+      const m = s.match(/\b(?:poids\s*(?:de|:)?\s*)?(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:kg|kilos?)\b/i);
+      if (m) {
+        const v = parseFloat(m[1].replace(',', '.'));
+        if (Number.isFinite(v) && v >= 2 && v <= 200) return v;
+      }
+    }
+    return null;
+  }
+
+  function prisesParJour(freq) {
+    const f = simple(freq);
+    if (/toutes les 4 heures/.test(f)) return 6;
+    if (/toutes les 6 heures/.test(f)) return 4;
+    if (/toutes les 8 heures/.test(f)) return 3;
+    if (/toutes les 12 heures/.test(f)) return 2;
+    if (/par jour|par 24 heures|une seule prise/.test(f)) return 1;
+    return 2;
+  }
+
+  // Calcule la dose exacte par prise à partir d'un dosage mg/kg/j ou mg/kg/prise et de la concentration Vidal (ex. 500 mg/5 ml)
+  function calculerDoseAuPoids(med, titreVidal, poidsKg) {
+    if (!med.doseMgKg || !Number.isFinite(poidsKg)) return null;
+    const nbPrises = med.doseParPrise ? 1 : prisesParJour(med.frequence);
+    const mgParPrise = (med.doseMgKg * poidsKg) / nbPrises;
+
+    // Extrait concentration « X mg / Y ml » (ex. 500 mg/5 ml -> 100 mg/mL) ou « X % » (2,4 % -> 24 mg/mL)
+    const src = `${titreVidal || ''} ${med.cible || ''} ${med.nom || ''}`;
+    let mgParMl = null;
+    let mlParCuillere = 5;
+    const mConc = src.match(/(\d+(?:[.,]\d+)?)\s*mg\s*\/\s*(\d+(?:[.,]\d+)?)?\s*ml/i);
+    if (mConc) {
+      const mg = parseFloat(mConc[1].replace(',', '.'));
+      const ml = mConc[2] ? parseFloat(mConc[2].replace(',', '.')) : 1;
+      if (mg > 0 && ml > 0) {
+        mgParMl = mg / ml;
+        if (ml > 1) mlParCuillere = ml;
+      }
+    } else if (/2[.,]4\s*%/.test(src)) {
+      mgParMl = 24;
+    }
+
+    const mgParJour = Math.round(mgParPrise * nbPrises);
+    const alertePlafond = /amox/i.test(src) && mgParJour > 3000 ? ' ⚠ > 3 g/j (vérifier plafond)' : '';
+
+    if (mgParMl) {
+      const mlBrut = mgParPrise / mgParMl;
+      const mlArrondi = Math.max(0.5, Math.round(mlBrut * 2) / 2); // arrondi à 0,5 mL près
+      const cmArrondi = Math.max(0.25, Math.round((mlBrut / mlParCuillere) * 4) / 4); // arrondi au 1/4 de cuillère-mesure
+      const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPrise)} mg/prise (${mlArrondi} mL)${alertePlafond}`;
+      return { ml: mlArrondi, cm: cmArrondi, mgParPrise: Math.round(mgParPrise), note };
+    }
+
+    // Forme solide (comprimé / sachet X mg)
+    const mSol = src.match(/(\d+(?:[.,]\d+)?)\s*(mg|g)\b/i);
+    if (mSol) {
+      const unitMg = parseFloat(mSol[1].replace(',', '.')) * (mSol[2].toLowerCase() === 'g' ? 1000 : 1);
+      if (unitMg > 0) {
+        const nb = Math.max(0.5, Math.round((mgParPrise / unitMg) * 2) / 2);
+        const note = `${med.doseMgKg} mg/kg/${med.doseParPrise ? 'prise' : 'j'} (${poidsKg} kg) = ${Math.round(mgParPrise)} mg/prise${alertePlafond}`;
+        return { qteSolide: nb, mgParPrise: Math.round(mgParPrise), note };
+      }
+    }
+    return null;
+  }
+
   function lireTrancheAge() {
     const t = document.body?.innerText || '';
     const m = t.match(/\b[MFH]\s+(\d+)\s*(a|ans?|m|mois|j|jours?)\b/i);
@@ -168,12 +258,12 @@
   const REGLES_FREQUENCE = [
     { re: /\bimm[eé]diat(?:ement)?\b/i, freq: 'Immédiatement' },
     { re: /\b(?:en\s+)?une\s+seule\s+prise\b|\bprise\s+unique\b|\bdose\s+unique\b|\b1\s*prise\s+unique\b/i, freq: 'En une seule prise' },
-    { re: /\btoutes?\s+les?\s+2\s*h(?:eures?)?\b|\/\s*2\s*h\b/i, freq: 'Toutes les 2 heures' },
-    { re: /\btoutes?\s+les?\s+3\s*h(?:eures?)?\b|\/\s*3\s*h\b/i, freq: 'Toutes les 3 heures' },
-    { re: /\btoutes?\s+les?\s+4\s*h(?:eures?)?\b|\/\s*4\s*h\b/i, freq: 'Toutes les 4 heures' },
-    { re: /\btoutes?\s+les?\s+6\s*h(?:eures?)?\b|\/\s*6\s*h\b|\b4\s*(?:fois|x)\s*(?:par|\/)\s*j(?:our)?\b/i, freq: 'Toutes les 6 heures' },
-    { re: /\btoutes?\s+les?\s+8\s*h(?:eures?)?\b|\/\s*8\s*h\b|\b3\s*(?:fois|x)\s*(?:par|\/)\s*j(?:our)?\b|\bmatin[\s,]+midi\s+et\s+soir\b|\b1\s*-\s*1\s*-\s*1\b/i, freq: 'Toutes les 8 heures' },
-    { re: /\btoutes?\s+les?\s+12\s*h(?:eures?)?\b|\/\s*12\s*h\b|\b2\s*(?:fois|x)\s*(?:par|\/)\s*j(?:our)?\b|\bmatin\s+et\s+soir\b|\b1\s*-\s*0\s*-\s*1\b/i, freq: 'Toutes les 12 heures' },
+    { re: /\btoutes?\s+les?\s+2\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?2\s*h\b|\/\s*2\s*h\b/i, freq: 'Toutes les 2 heures' },
+    { re: /\btoutes?\s+les?\s+3\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?3\s*h\b|\/\s*3\s*h\b/i, freq: 'Toutes les 3 heures' },
+    { re: /\btoutes?\s+les?\s+4\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?4\s*h\b|\/\s*4\s*h\b/i, freq: 'Toutes les 4 heures' },
+    { re: /\btoutes?\s+les?\s+6\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?6\s*h\b|\/\s*6\s*h\b|\b4\s*(?:fois|x|prises?)\s*(?:par|\/)?\s*j(?:our)?\b|\ben\s+4\s*prises?\b/i, freq: 'Toutes les 6 heures' },
+    { re: /\btoutes?\s+les?\s+8\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?8\s*h\b|\/\s*8\s*h\b|\b3\s*(?:fois|x|prises?)\s*(?:par|\/)?\s*j(?:our)?\b|\ben\s+3\s*prises?\b|\bmatin[\s,]+midi\s+et\s+soir\b|\b1\s*-\s*1\s*-\s*1\b/i, freq: 'Toutes les 8 heures' },
+    { re: /\btoutes?\s+les?\s+12\s*h(?:eures?)?\b|\btt[es]*\s*(?:les?\s*)?12\s*h\b|\/\s*12\s*h\b|\b2\s*(?:fois|x|prises?)\s*(?:par|\/)?\s*j(?:our)?\b|\ben\s+2\s*prises?\b|\bmatin\s+et\s+soir\b|\b1\s*-\s*0\s*-\s*1\b/i, freq: 'Toutes les 12 heures' },
     { re: /\btoutes?\s+les?\s+heures?\b|\/\s*1\s*h\b/i, freq: 'Toutes les heures' },
     { re: /\btoutes?\s+les?\s+48\s*h(?:eures?)?\b/i, freq: 'Toutes les 48 heures' },
     { re: /\btous?\s+les?\s+2\s*jours?\b|\b1\s*jour\s*sur\s*2\b/i, freq: 'Tous les 2 jours' },
@@ -187,31 +277,34 @@
     { re: /\bpar\s+jour\b|\b1\s*(?:fois|x)\s*(?:par|\/)\s*j(?:our)?\b|\/\s*j(?:our)?\b|\ble\s+matin\b|\ble\s+soir\b|\bau\s+coucher\b/i, freq: 'Par jour' },
   ];
 
-  // Raccourcis de recherche Vidal propres (évite les recherches trop longues qui ne renvoient rien)
+  // Raccourcis de recherche Vidal courts (fiables en recherche « Par Spécialité » Somelog) + cible exacte pour le scoring auto
   const ALIAS_RECHERCHE_VIDAL = [
-    { re: /doliprane\s*2[.,]4|parac[eé]tamol.*sirop|doliprane.*sirop|dose[\s-]*poids/i, recherche: 'doliprane 2,4', unite: 'dose-poids', tranchePed: true },
-    { re: /parac[eé]tamol\s*1\s*g|doliprane\s*1\s*g|parac[eé]tamol\s*1000|doliprane\s*1000/i, recherche: 'paracetamol 1 g' },
-    { re: /parac[eé]tamol\s*500|doliprane\s*500/i, recherche: 'paracetamol 500' },
-    { re: /amoxicilline\s*1\s*g|amox\s*1\s*g|amoxicilline\s*1000/i, recherche: 'amoxicilline 1 g' },
-    { re: /amoxicilline\s*500|amox\s*500/i, recherche: 'amoxicilline 500' },
-    { re: /augmentin\s*1\s*g|amox.*clav.*1\s*g/i, recherche: 'amoxicilline acide clavulanique 1 g' },
-    { re: /ibuprof[eè]ne\s*400|advil\s*400/i, recherche: 'ibuprofene 400' },
-    { re: /ibuprof[eè]ne\s*200|advil\s*200/i, recherche: 'ibuprofene 200' },
-    { re: /fosfomycine|monuril/i, recherche: 'fosfomycine 3 g' },
-    { re: /pivm[eé]cillinam|selexid/i, recherche: 'selexid' },
-    { re: /furadantine|nitrofuranto/i, recherche: 'furadantine 50' },
-    { re: /prednisolone\s*20|solupred\s*20/i, recherche: 'prednisolone 20' },
-    { re: /prednisolone\s*5|solupred\s*5/i, recherche: 'prednisolone 5' },
-    { re: /phloroglucinol|spasfon/i, recherche: 'phloroglucinol' },
-    { re: /ondans[eé]tron|zophren/i, recherche: 'ondansetron' },
-    { re: /m[eé]toclopramide|primperan/i, recherche: 'metoclopramide' },
-    { re: /rac[eé]cadotril|tiorfan/i, recherche: 'tiorfan' },
-    { re: /om[eé]prazole\s*20/i, recherche: 'omeprazole 20' },
-    { re: /c[eé]tirizine|zyrtec/i, recherche: 'cetirizine 10' },
-    { re: /desloratadine|aerius/i, recherche: 'desloratadine 5' },
-    { re: /ventoline|salbutamol/i, recherche: 'ventoline' },
-    { re: /oflocet.*auric|ofloxacine.*auric|gouttes?\s+auric/i, recherche: 'oflocet auriculaire' },
-    { re: /azithromycine\s*250|zithromax/i, recherche: 'azithromycine 250' },
+    { re: /doliprane\s*2[.,]4|parac[eé]tamol.*sirop|doliprane.*sirop|dose[\s-]*poids/i, recherche: 'doliprane', cible: 'doliprane 2,4 % susp buv', unite: 'dose-poids', tranchePed: true },
+    { re: /parac[eé]tamol\s*1\s*g|doliprane\s*1\s*g|parac[eé]tamol\s*1000|doliprane\s*1000/i, recherche: 'paracetamol', cible: 'paracetamol 1000 mg 1 g cp' },
+    { re: /parac[eé]tamol\s*500|doliprane\s*500/i, recherche: 'paracetamol', cible: 'paracetamol 500 mg cp' },
+    { re: /amoxicilline\s*500\s*mg\s*\/\s*5|amox(?:icilline)?\s*500.*(?:sirop|susp|buv)/i, recherche: 'amoxicilline 500', cible: 'amoxicilline 500 mg/5 ml susp buv', tranchePed: true },
+    { re: /amoxicilline\s*250\s*mg\s*\/\s*5|amox(?:icilline)?\s*250/i, recherche: 'amoxicilline 250', cible: 'amoxicilline 250 mg/5 ml susp buv', tranchePed: true },
+    { re: /amoxicilline\s*125\s*mg\s*\/\s*5|amox(?:icilline)?\s*125/i, recherche: 'amoxicilline 125', cible: 'amoxicilline 125 mg/5 ml susp buv', tranchePed: true },
+    { re: /amoxicilline\s*1\s*g|amox\s*1\s*g|amoxicilline\s*1000/i, recherche: 'amoxicilline 1 g', cible: 'amoxicilline 1 g cp' },
+    { re: /amoxicilline\s*500|amox\s*500/i, recherche: 'amoxicilline 500', cible: 'amoxicilline 500 mg gel' },
+    { re: /augmentin\s*1\s*g|amox.*clav.*1\s*g/i, recherche: 'augmentin', cible: 'augmentin 1 g' },
+    { re: /ibuprof[eè]ne\s*400|advil\s*400/i, recherche: 'ibuprofene 400', cible: 'ibuprofene 400 mg cp' },
+    { re: /ibuprof[eè]ne\s*200|advil\s*200/i, recherche: 'ibuprofene 200', cible: 'ibuprofene 200 mg cp' },
+    { re: /fosfomycine|monuril/i, recherche: 'fosfomycine', cible: 'fosfomycine 3 g' },
+    { re: /pivm[eé]cillinam|selexid/i, recherche: 'selexid', cible: 'selexid 200 mg' },
+    { re: /furadantine|nitrofuranto/i, recherche: 'furadantine', cible: 'furadantine 50 mg gel' },
+    { re: /prednisolone\s*20|solupred\s*20/i, recherche: 'prednisolone 20', cible: 'prednisolone 20 mg' },
+    { re: /prednisolone\s*5|solupred\s*5/i, recherche: 'prednisolone 5', cible: 'prednisolone 5 mg' },
+    { re: /phloroglucinol|spasfon/i, recherche: 'phloroglucinol', cible: 'phloroglucinol 80 mg' },
+    { re: /ondans[eé]tron|zophren/i, recherche: 'ondansetron', cible: 'ondansetron' },
+    { re: /m[eé]toclopramide|primperan/i, recherche: 'metoclopramide', cible: 'metoclopramide' },
+    { re: /rac[eé]cadotril|tiorfan/i, recherche: 'tiorfan', cible: 'tiorfan' },
+    { re: /om[eé]prazole\s*20/i, recherche: 'omeprazole 20', cible: 'omeprazole 20 mg' },
+    { re: /c[eé]tirizine|zyrtec/i, recherche: 'cetirizine', cible: 'cetirizine 10 mg' },
+    { re: /desloratadine|aerius/i, recherche: 'desloratadine', cible: 'desloratadine 5 mg' },
+    { re: /ventoline|salbutamol/i, recherche: 'ventoline', cible: 'ventoline 100' },
+    { re: /oflocet.*auric|ofloxacine.*auric|gouttes?\s+auric/i, recherche: 'oflocet', cible: 'oflocet auriculaire' },
+    { re: /azithromycine\s*250|zithromax/i, recherche: 'azithromycine 250', cible: 'azithromycine 250 mg' },
   ];
 
   function deduireFrequence(txt) {
@@ -229,52 +322,74 @@
     return { duree: m[1].replace(',', '.'), uniteDuree };
   }
 
-  function deduireRecherche(nomBrut, tranche) {
+  function deduireRecherche(nomBrut, tranche, estMgKg = false) {
+    if ((estMgKg || tranche !== 'adulte') && /\bamox(?:icilline)?\s*500\b/i.test(nomBrut)) {
+      return { recherche: 'amoxicilline 500', cible: 'amoxicilline 500 mg/5 ml susp buv', unite: '' };
+    }
+    if ((estMgKg || tranche !== 'adulte') && /\bamox(?:icilline)?\s*250\b/i.test(nomBrut)) {
+      return { recherche: 'amoxicilline 250', cible: 'amoxicilline 250 mg/5 ml susp buv', unite: '' };
+    }
+    if ((estMgKg || tranche !== 'adulte') && /\bamox(?:icilline)?\s*125\b/i.test(nomBrut)) {
+      return { recherche: 'amoxicilline 125', cible: 'amoxicilline 125 mg/5 ml susp buv', unite: '' };
+    }
+    if ((estMgKg || tranche !== 'adulte') && /\b(?:doliprane|parac[eé]tamol)\b/i.test(nomBrut) && !/\b(?:500|1\s*g|1000)\b/i.test(nomBrut)) {
+      return { recherche: 'doliprane', cible: 'doliprane 2,4 % susp buv', unite: 'dose-poids' };
+    }
     for (const a of ALIAS_RECHERCHE_VIDAL) {
-      if (a.re.test(nomBrut)) return { recherche: a.recherche, unite: a.unite || '' };
+      if (a.re.test(nomBrut)) return { recherche: a.recherche, cible: a.cible || a.recherche, unite: a.unite || '' };
     }
-    if (tranche !== 'adulte' && /\b(?:doliprane|parac[eé]tamol)\b/i.test(nomBrut) && !/\b(?:500|1\s*g|1000)\b/i.test(nomBrut)) {
-      return { recherche: 'doliprane 2,4', unite: 'dose-poids' };
-    }
-    // Garde les 3-4 premiers mots significatifs (nom + dosage éventuel)
+    // Garde les 2-3 premiers mots significatifs (nom + dosage éventuel)
     const propreNom = propre(nomBrut)
       .replace(/^[-•*–—\d.)\s]+/, '')
       .replace(/\b(?:comprim[eé]s?|cp|g[eé]lules?|g[eé]l|sachets?|flacons?|sirop|gouttes?|suppo(?:sitoire)?s?)\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
     const mots = propreNom.split(' ');
-    return { recherche: mots.slice(0, 4).join(' '), unite: '' };
+    const rech = mots.slice(0, 3).join(' ');
+    return { recherche: rech, cible: propreNom || rech, unite: '' };
+  }
+
+  function extraireDoseMgKg(txt) {
+    const m = txt.match(/(\d+(?:[.,]\d+)?)\s*mg\s*(?:\/|par)\s*kg(?:\s*(?:\/|par)\s*(j(?:our)?|prise))?/i);
+    if (!m) return { doseMgKg: null, doseParPrise: false };
+    const doseMgKg = parseFloat(m[1].replace(',', '.'));
+    const doseParPrise = Boolean(m[2] && /^prise/i.test(m[2]));
+    return { doseMgKg: Number.isFinite(doseMgKg) ? doseMgKg : null, doseParPrise };
   }
 
   function parserLigneOrdo(ligne, tranche) {
     const l = propre(ligne).replace(/^[-•*–—]+\s*/, '').replace(/^\d+[.)]\s*/, '').trim();
     if (!l || l.length < 3) return null;
 
-    // Format structuré recommandé : « Nom | qte | Fréquence | durée | texte libre »
+    // Format structuré recommandé : « Nom | qte ou 80 mg/kg/j | Fréquence | durée | texte libre »
     if (l.includes('|')) {
       const parts = l.split('|').map(propre);
       const nom = parts[0] || '';
       if (!nom) return null;
-      const qte = (parts[1] || '1').replace(/[^\d.,]/g, '').replace(',', '.') || '1';
+      const qteCol = parts[1] || '1';
+      const { doseMgKg, doseParPrise } = extraireDoseMgKg(qteCol + ' ' + l);
+      const qte = doseMgKg ? '' : (qteCol.replace(/[^\d.,]/g, '').replace(',', '.') || '1');
       const freqRaw = parts[2] || '';
       const freq = deduireFrequence(freqRaw) || freqRaw || 'Par jour';
       const { duree, uniteDuree } = deduireDuree(parts[3] || '');
       const dureeNum = duree || (parts[3] || '').replace(/[^\d]/g, '');
       const texte = parts.slice(4).filter(Boolean).join(' · ');
-      const { recherche, unite } = deduireRecherche(nom, tranche);
-      return { nom, recherche, qte, frequence: freq, duree: dureeNum, uniteDuree, unite: unite || (/dose[\s-]*poids/i.test(l) ? 'dose-poids' : ''), texte };
+      const { recherche, cible, unite } = deduireRecherche(nom, tranche, Boolean(doseMgKg));
+      return { nom, recherche, cible, qte, doseMgKg, doseParPrise, frequence: freq, duree: dureeNum, uniteDuree, unite: unite || (/dose[\s-]*poids/i.test(l) ? 'dose-poids' : ''), texte };
     }
 
-    // Format français naturel : « Paracétamol 1 g, 1 cp toutes les 6 heures pendant 7 jours si douleur »
+    // Format français naturel : « amoxicilline 500 80 mg/kg par jour en 2 prises 5 jours » ou « doliprane 1g 1cp tt 6h 7j »
+    const { doseMgKg, doseParPrise } = extraireDoseMgKg(l);
     const freq = deduireFrequence(l) || 'Par jour';
     const { duree, uniteDuree } = deduireDuree(l);
-    const mQte = l.match(/(?:,|\s)(\d+(?:[.,]\d+)?)\s*(?:cp|comprim[eé]s?|g[eé]lules?|g[eé]l|sachets?|doses?[\s-]*poids|doses?|bouff[eé]es?|gouttes?|pulv[eé]risations?|cuill[eè]res?|ampoules?|suppos?)\b/i);
-    const qte = mQte ? mQte[1].replace(',', '.') : '1';
+    const mQte = l.match(/(?:,|\s)(\d+(?:[.,]\d+)?)\s*(?:cp|comprim[eé]s?|g[eé]lules?|g[eé]l|sachets?|doses?[\s-]*poids|doses?|bouff[eé]es?|gouttes?|pulv[eé]risations?|cuill[eè]res?|ampoules?|suppos?|ml)\b/i);
+    const qte = doseMgKg ? '' : (mQte ? mQte[1].replace(',', '.') : '1');
     const unite = /dose[\s-]*poids/i.test(l) ? 'dose-poids' : '';
 
-    // Extrait le nom avant la virgule / quantité / fréquence / pendant
+    // Extrait le nom avant la virgule / dose mg/kg / quantité / fréquence / pendant
     let nom = l.split(/[,;]/)[0];
-    nom = nom.replace(/\b(?:pendant|toutes?\s+les?|tous?\s+les?|par\s+(?:jour|semaine|mois|24)|en\s+une\s+seule\s+prise|matin\s+et\s+soir|\d+\s*(?:fois|x)\s*(?:par|\/)).*$/i, '').trim();
+    nom = nom.replace(/\b\d+(?:[.,]\d+)?\s*mg\s*(?:\/|par)\s*kg.*$/i, '').trim();
+    nom = nom.replace(/\b(?:pendant|toutes?\s+les?|tt[es]*\s*\d|tous?\s+les?|par\s+(?:jour|semaine|mois|24)|en\s+\d\s*prises?|en\s+une\s+seule\s+prise|matin\s+et\s+soir|\d+\s*(?:fois|x)\s*(?:par|\/)).*$/i, '').trim();
     if (mQte && nom.includes(mQte[0].trim())) nom = nom.slice(0, nom.indexOf(mQte[0].trim())).trim();
     if (!nom) nom = l.split(/\s+/).slice(0, 3).join(' ');
 
@@ -282,8 +397,8 @@
     const mNote = l.match(/\b(si\s+[^.;]+|en\s+cas\s+de\s+[^.;]+|au\s+cours\s+des?\s+repas[^.;]*|pendant\s+les?\s+repas[^.;]*|[àa]\s+distance\s+des?\s+repas[^.;]*|avant\s+les?\s+repas[^.;]*|jusqu['’][àa]\s+[^.;]+|max(?:imum)?\s+\d+[^.;]*)/i);
     const texte = mNote ? propre(mNote[1]) : '';
 
-    const { recherche, unite: uAlias } = deduireRecherche(nom, tranche);
-    return { nom, recherche, qte, frequence: freq, duree, uniteDuree, unite: unite || uAlias, texte };
+    const { recherche, cible, unite: uAlias } = deduireRecherche(nom, tranche, Boolean(doseMgKg));
+    return { nom, recherche, cible, qte, doseMgKg, doseParPrise, frequence: freq, duree, uniteDuree, unite: unite || uAlias, texte };
   }
 
   function extraireBlocOrdonnance(texte) {
@@ -375,32 +490,45 @@
     if (lignes.length === 1) return lignes[0];
 
     const prefs = lirePrefsGeneriques();
-    const clePref = `${tranche}|${simple(med.recherche)}`;
+    const clePref = `${tranche}|${simple(med.cible || med.recherche)}`;
     const prefExacte = prefs[clePref];
     if (prefExacte) {
       const mPref = lignes.find((l) => simple(propre(l.textContent)) === simple(prefExacte));
       if (mPref) return mPref;
     }
 
-    // Scoring doux sur mots-clés de la dictée + forme adaptée à l'âge
-    const motsCibles = simple(med.nom).split(' ').filter((w) => w.length >= 2);
+    // Scoring précis : molécule + dosage exact + forme galénique adaptée à l'âge / mg/kg
+    const refTexte = simple(med.cible || med.recherche || med.nom);
+    const motsCibles = refTexte.split(' ').filter((w) => w.length >= 2);
+    const estPed = tranche !== 'adulte' || Boolean(med.doseMgKg) || /mg\/5|2[.,]4|sirop|susp|buv/.test(refTexte);
+    const veut1g = /\b1000\s*mg\b|\b1\s*g\b|\b1000\b/.test(refTexte);
+    const veut500 = /\b500\b/.test(refTexte);
+    const veut250 = /\b250\b/.test(refTexte);
+    const veut125 = /\b125\b/.test(refTexte);
+
     const notes = lignes.map((el) => {
       const t = simple(el.textContent);
       let score = 0;
       for (const m of motsCibles) if (t.includes(m)) score += 3;
-      if (tranche !== 'adulte' && /sirop|susp|buv|2[.,]4|sachet|goutte/.test(t)) score += 4;
-      if (tranche === 'adulte' && /\b(?:cp|comprime|gel|sachet)\b/.test(t) && !/sirop|nourrisson|enfant/.test(t)) score += 2;
-      if (/1000\s*mg|\b1\s*g\b/.test(med.nom) && (/1000\s*mg|\b1\s*g\b/.test(t))) score += 4;
+      if (veut1g) score += (/\b1000\s*mg\b|\b1\s*g\b/.test(t) ? 8 : -6);
+      if (veut500) score += (/\b500\b/.test(t) ? 8 : -6);
+      if (veut250) score += (/\b250\b/.test(t) ? 8 : -6);
+      if (veut125) score += (/\b125\b/.test(t) ? 8 : -6);
+      if (estPed) {
+        if (/mg\/5|sirop|susp|buv|2[.,]4/.test(t)) score += 9;
+        if (/\b(?:cp|comprime|gel|gelule|suppo)\b/.test(t) && !/\b(?:cp|gel)\b/i.test(med.nom)) score -= 5;
+      } else {
+        if (/\b(?:cp|comprime|gel|gelule|sachet)\b/.test(t) && !/sirop|susp|nourrisson|enfant|buv/.test(t)) score += 5;
+        if (/sirop|susp|nourrisson|enfant|buv|suppo|inj/.test(t)) score -= 6;
+      }
+      if (/\b(?:efferv|orodispers|lyoc|dispers)\b/.test(t) && !/efferv|orodispers|lyoc|dispers/i.test(med.nom)) score -= 3;
       return { el, score, txt: propre(el.textContent) };
     }).sort((a, b) => b.score - a.score);
 
-    // Ne clique automatiquement que si un résultat se détache nettement OU si ce sont tous des génériques équivalents (ex. Paracétamol 1 g cp)
+    // Sélectionne automatiquement le meilleur résultat (y compris parmi des génériques équivalents : ALMUS, BIOGARAN, EG…)
     const top = notes[0];
-    if (top.score >= (notes[1]?.score || 0) + 3) return top.el;
-    // Si tous les top résultats portent le même dosage exact (génériques purs : ALMUS, BIOGARAN, EG…), prend le 1er
-    const memeDosage = notes.slice(0, 3).every((n) => n.score === top.score && top.score >= 6);
-    if (memeDosage) return top.el;
-    return null; // ambigu -> laisse l'utilisateur cliquer 1 fois et mémorise son choix !
+    if (top.score >= 5) return top.el;
+    return null;
   }
 
   function trouverSelectFrequence(bloc) {
@@ -431,13 +559,44 @@
     if (!bloc) return false;
 
     const selFreq = trouverSelectFrequence(bloc);
+    const titreBloc = propre(bloc.querySelector('a, [style*="green"], span')?.textContent || '');
+
+    // 0. Si posologie au poids (ex. 80 mg/kg/j), calcule la quantité + choisit l'unité (mL / cuillère-mesure / cp)
+    let qteFinale = med.qte || '1';
+    let uniteFinale = med.unite || '';
+    let noteAuto = '';
+    if (med.doseMgKg) {
+      const poids = lirePoidsSomelog();
+      const calc = calculerDoseAuPoids(med, titreBloc, poids);
+      if (calc) {
+        noteAuto = calc.note;
+        if (calc.ml) {
+          // Cherche si le menu unité du bloc propose « mL » (idéal) ou « cuillère-mesure »
+          const selectsUnite = [...bloc.querySelectorAll('select')].filter((s) => s !== selFreq);
+          const aMl = selectsUnite.some((s) => [...s.options].some((o) => /^ml$|millilitre/i.test(propre(o.text))));
+          const aCm = selectsUnite.some((s) => [...s.options].some((o) => /cuill[eè]re/i.test(propre(o.text))));
+          if (aMl) {
+            qteFinale = String(calc.ml).replace('.', ',');
+            uniteFinale = 'ml';
+          } else if (aCm) {
+            qteFinale = String(calc.cm).replace('.', ',');
+            uniteFinale = 'cuillère';
+          } else {
+            qteFinale = String(calc.ml).replace('.', ',');
+          }
+        } else if (calc.qteSolide) {
+          qteFinale = String(calc.qteSolide).replace('.', ',');
+        }
+      }
+    }
 
     // 1. Quantité (case juste à côté du lien bleu « Poso » et avant le <select> Fréquence...)
-    if (selFreq && med.qte) {
+    if (selFreq && qteFinale) {
+      const SEL_INP_QTE = 'input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit])';
       let row = selFreq.parentElement;
-      while (row && row !== bloc && !row.querySelector('input')) row = row.parentElement;
-      const inpQte = row?.querySelector('input[type=text], input[type=number], input:not([type])');
-      if (inpQte && estVisible(inpQte)) setValueComplet(inpQte, med.qte);
+      while (row && row !== bloc && !row.querySelector(SEL_INP_QTE)) row = row.parentElement;
+      const inpQte = row?.querySelector(SEL_INP_QTE);
+      if (inpQte && estVisible(inpQte)) setValueComplet(inpQte, qteFinale);
     }
 
     // 2. Menu « Fréquence... » (Toutes les 6 heures, Toutes les 8 heures, Toutes les 12 heures, Par jour…)
@@ -448,12 +607,14 @@
       if (opt) setValueComplet(selFreq, opt.value);
     }
 
-    // 3. Unité de prise éventuelle (ex. dose-poids en pédiatrie)
-    if (med.unite) {
-      const reU = new RegExp(med.unite.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[- ]/g, '.?'), 'i');
+    // 3. Unité de prise éventuelle (ex. dose-poids, mL, cuillère-mesure)
+    if (uniteFinale) {
+      const reU = uniteFinale === 'ml'
+        ? /^ml$|millilitre/i
+        : new RegExp(uniteFinale.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[- ]/g, '.?'), 'i');
       for (const s of bloc.querySelectorAll('select')) {
         if (s === selFreq) continue;
-        const o = [...s.options].find((x) => reU.test(x.text));
+        const o = [...s.options].find((x) => reU.test(propre(x.text)));
         if (o) { setValueComplet(s, o.value); break; }
       }
     }
@@ -483,10 +644,11 @@
       }
     }
 
-    // 5. Texte libre éventuel (ex. « si fièvre ou douleur », « au cours des repas »)
-    if (med.texte) {
+    // 5. Texte libre éventuel (consigne dictée + transparence calcul mg/kg)
+    const texteComplet = [med.texte, noteAuto].filter(Boolean).join(' — ');
+    if (texteComplet) {
       const taLibre = [...bloc.querySelectorAll('textarea')].find((t) => /Texte libre/i.test(t.placeholder || '')) || bloc.querySelector('textarea');
-      if (taLibre && !taLibre.value.includes(med.texte)) setValueComplet(taLibre, med.texte);
+      if (taLibre && !taLibre.value.includes(texteComplet)) setValueComplet(taLibre, texteComplet);
     }
 
     return true;
@@ -501,6 +663,13 @@
     if (conflit) {
       item.statut = 'allergie';
       item.msg = conflit;
+      rendreUI();
+      return false;
+    }
+    if (item.med.doseMgKg && !lirePoidsSomelog()) {
+      item.statut = 'erreur';
+      item.msg = `Poids (kg) requis pour calculer ${item.med.doseMgKg} mg/kg — saisis le poids ci-dessus`;
+      if (panneauEl) panneauEl.hidden = false;
       rendreUI();
       return false;
     }
@@ -521,16 +690,26 @@
     const avant = blocsMedicaments().length;
     const dejaLa = new Set(lignesResultatsVidal());
 
-    setChampRecherche(zone.champ, item.med.recherche);
-    await pause(40);
-    cliquable(zone.bouton).click();
-    await pause(120);
-    await attendreServeurLibre(6000);
+    const lancerRechercheVidal = async (requete) => {
+      setChampRecherche(zone.champ, requete);
+      await pause(40);
+      cliquable(zone.bouton).click();
+      await pause(120);
+      await attendreServeurLibre(6000);
+      return attendre(() => {
+        const l = lignesResultatsVidal().filter((e) => !dejaLa.has(e));
+        return l.length ? l : null;
+      }, 3200);
+    };
 
-    const lignes = await attendre(() => {
-      const l = lignesResultatsVidal().filter((e) => !dejaLa.has(e));
-      return l.length ? l : null;
-    }, 6000);
+    let lignes = await lancerRechercheVidal(item.med.recherche);
+    // Repli auto sur le 1er mot (molécule seule) si la recherche avec dosage ne renvoie rien dans Vidal
+    const premierMot = item.med.recherche.split(/\s+/)[0];
+    if ((!lignes || !lignes.length) && premierMot && premierMot !== item.med.recherche) {
+      item.msg = `Repli recherche Vidal (« ${premierMot} »)…`;
+      rendreUI();
+      lignes = await lancerRechercheVidal(premierMot);
+    }
 
     if (!lignes || !lignes.length) {
       item.statut = 'erreur';
@@ -540,11 +719,12 @@
     }
 
     const tranche = lireTrancheAge();
+    const cleGen = `${tranche}|${simple(item.med.cible || item.med.recherche)}`;
     const choix = choisirMeilleurResultatVidal(lignes, item.med, tranche);
     if (choix) {
       const txtChoix = propre(choix.textContent);
       cliquable(choix).click();
-      sauverPrefGenerique(`${tranche}|${simple(item.med.recherche)}`, txtChoix);
+      sauverPrefGenerique(cleGen, txtChoix);
     } else {
       item.msg = `${lignes.length} boîtes dans Vidal : clique celle souhaitée (remplissage Poso auto juste après)…`;
       rendreUI();
@@ -566,7 +746,7 @@
     // Mémorise la spécialité cliquée manuellement si besoin
     if (!choix) {
       const titreBloc = propre(bloc.querySelector('a, [style*="green"], span')?.textContent || '');
-      if (titreBloc.length >= 6) sauverPrefGenerique(`${tranche}|${simple(item.med.recherche)}`, titreBloc);
+      if (titreBloc.length >= 6) sauverPrefGenerique(cleGen, titreBloc);
     }
 
     item.msg = 'Remplissage Poso + Fréquence…';
@@ -616,13 +796,21 @@
         if (!Array.isArray(d.ordonnance) || !d.ordonnance.length) return;
         dernierIdMacOrdo = d.id;
         try { sessionStorage.setItem('cp-beta-ordo-mac-id', String(d.id)); } catch { /* */ }
+        if (Number.isFinite(Number(d.poids_kg)) && Number(d.poids_kg) >= 2) {
+          poidsDicteKg = Number(d.poids_kg);
+          if (inpPoidsEl) inpPoidsEl.value = String(poidsDicteKg);
+        }
         const texteOrdo = d.ordonnance.join('\n');
         if (taEl) taEl.value = texteOrdo;
         const meds = extraireBlocOrdonnance(texteOrdo);
         if (!meds.length) return;
         chargerMedsDansFile(meds, true);
-        if (lireCfg().lancerAutoApresDictee && itemsFile.every((i) => i.statut !== 'allergie')) {
-          executerFile();
+        if (lireCfg().lancerAutoApresDictee) {
+          // Laisse 1,3 s à Copilote V2 pour finir EXAM + CAT + Diag avant de piloter Vidal
+          setTimeout(async () => {
+            await attendreServeurLibre(6000);
+            executerFile();
+          }, 1300);
         }
       },
     });
@@ -703,6 +891,8 @@ ORDONNANCE :
   let panneauEl = null;
   let pillEl = null;
   let taEl = null;
+  let inpPoidsEl = null;
+  let btnAutoEl = null;
   let listEl = null;
   let btnRunEl = null;
 
@@ -711,21 +901,34 @@ ORDONNANCE :
     const enAtt = itemsFile.filter((i) => i.statut === 'attente' || i.statut === 'en_cours').length;
     pillEl.textContent = enAtt > 0 ? `Ordo β (${enAtt})` : 'Ordo β';
     pillEl.classList.toggle('has', enAtt > 0);
+    if (btnAutoEl) {
+      const on = lireCfg().lancerAutoApresDictee !== false;
+      btnAutoEl.textContent = on ? 'Auto ON' : 'Auto OFF';
+      btnAutoEl.style.background = on ? 'rgba(255,255,255,.26)' : 'rgba(0,0,0,.2)';
+    }
 
     if (!listEl) return;
     listEl.innerHTML = '';
+    const poidsAct = lirePoidsSomelog();
     for (const it of itemsFile) {
       const box = document.createElement('div');
       box.className = 'bo-item ' + it.statut;
       const info = document.createElement('div');
       info.style.flex = '1';
+      let resumeDose = `Poso ${it.med.qte || '1'}`;
+        if (it.med.doseMgKg) {
+        const calc = calculerDoseAuPoids(it.med, it.med.cible || it.med.recherche, poidsAct);
+        resumeDose = calc
+          ? `${it.med.doseMgKg} mg/kg (${poidsAct} kg → ${calc.ml ? `${calc.ml} mL` : `${calc.qteSolide} u`})`
+          : `${it.med.doseMgKg} mg/kg (poids ?)`;
+      }
       info.append(
         Object.assign(document.createElement('div'), { className: 'bo-it-nom', textContent: it.med.nom }),
         Object.assign(document.createElement('div'), {
           className: 'bo-it-sub',
           textContent: [
-            `Poso ${it.med.qte}`,
-            it.med.unite,
+            resumeDose,
+            !it.med.doseMgKg && it.med.unite,
             it.med.frequence,
             it.med.duree && `${it.med.duree} ${it.med.uniteDuree}`,
             it.med.texte,
@@ -774,14 +977,43 @@ ORDONNANCE :
 
     const head = document.createElement('div');
     head.className = 'bo-head';
-    head.append(Object.assign(document.createElement('span'), { textContent: `Ordo Dictée Bêta v${VERSION} (mode Poso)` }));
+    head.append(Object.assign(document.createElement('span'), { textContent: `Ordo Bêta v${VERSION} (Poso)` }));
+    const headR = document.createElement('span');
+    headR.style.cssText = 'display:inline-flex;gap:4px;align-items:center';
+    btnAutoEl = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Auto ON' });
+    btnAutoEl.style.cssText = 'border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.26);color:#fff;border-radius:5px;padding:1px 6px;font-size:10.5px;font-weight:700;cursor:pointer';
+    btnAutoEl.title = 'Prescrire automatiquement dans Vidal dès réception d’une dictée';
+    btnAutoEl.onclick = () => {
+      const c = lireCfg();
+      ecrireCfg({ ...c, lancerAutoApresDictee: !(c.lancerAutoApresDictee !== false) });
+      rendreUI();
+    };
     const bX = Object.assign(document.createElement('button'), { type: 'button', textContent: '×' });
     bX.style.cssText = 'border:0;background:rgba(255,255,255,.22);color:#fff;border-radius:5px;padding:1px 7px;font-size:15px;cursor:pointer';
     bX.onclick = () => { panneauEl.hidden = true; };
-    head.append(bX);
+    headR.append(btnAutoEl, bX);
+    head.append(headR);
 
     const body = document.createElement('div');
     body.className = 'bo-body';
+
+    const rowPoids = document.createElement('div');
+    rowPoids.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#475569';
+    inpPoidsEl = Object.assign(document.createElement('input'), {
+      type: 'number', step: '0.5', min: '2', max: '200', placeholder: 'auto',
+    });
+    inpPoidsEl.style.cssText = 'width:68px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;text-align:right';
+    inpPoidsEl.addEventListener('input', () => {
+      const v = parseFloat(inpPoidsEl.value);
+      poidsDicteKg = Number.isFinite(v) && v >= 2 ? v : null;
+      rendreUI();
+    });
+    rowPoids.append(
+      Object.assign(document.createElement('span'), { textContent: 'Poids enfant (kg) :', style: 'font-weight:600' }),
+      inpPoidsEl,
+      Object.assign(document.createElement('span'), { textContent: '(détecté auto dans la dictée)', style: 'font-size:10.5px;color:#94a3b8' }),
+    );
+    body.append(rowPoids);
 
     taEl = document.createElement('textarea');
     taEl.placeholder = 'Dicte ou colle ton ordo ici (avant ou pendant le CR) :\nEx: Paracétamol 1g 1 cp toutes les 6 heures pendant 7 jours si fièvre\nAmoxicilline 1g 1 cp toutes les 12 heures pendant 6 jours';
