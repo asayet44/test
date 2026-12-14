@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.53
+// @version      2.54
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.53';
+  const VERSION_COPILOTE = '2.54';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1780,6 +1780,7 @@
     dernierNomFile: '',
     bilan: null,
     derniereObserv: { dossierId: '', medecin: '', date: '', motif: '', texte: '' },
+    abclic: { dossierId: '', profil: '', dfg: 'ok', allergieBlact: false, ouvert: true },
     statut: '',
     autoOuvertSig: '',
     filtreFile: 'tous',
@@ -1897,7 +1898,14 @@
     const atcd = mAtcd ? propre(mAtcd[1]).replace(/\s*\/\/\s*TTT\s*:.*$/i, '').trim() : '';
     const mVu = t.match(/\b(Vu\s+(?:aujourd['’]hui|hier|[àa]\s+J-\d+)[^\n]{0,40})/i);
     const vu = mVu ? propre(mVu[1]) : '';
-    return { nom, age, tel, telFmt, motif, atcd, vu };
+    const sexe = /^[HM]\b/i.test(age) ? 'H' : (/^F\b/i.test(age) ? 'F' : '');
+    const mAns = (age || '').match(/(\d+)\s*(?:a|ans?)/i);
+    const ageAns = mAns ? parseInt(mAns[1], 10) : (/\d+\s*(?:m|mois|j)\b/i.test(age) ? 0 : null);
+    const bodyTxtAll = document.body?.textContent || '';
+    const mPoids = bodyTxtAll.match(/\(\d{2}\/\d{2}\/\d{4}\)\s*(\d{1,3}(?:[.,]\d)?)\s*kg\b/i)
+      || t.match(/\b(\d{1,3}(?:[.,]\d)?)\s*kg\b/i);
+    const poidsKg = mPoids ? parseFloat(mPoids[1].replace(',', '.')) : null;
+    return { nom, age, sexe, ageAns, poidsKg, tel, telFmt, motif, atcd, vu };
   }
 
   function reparerMojibakeUtf8(s) {
@@ -3782,6 +3790,402 @@
     }, 1100);
   }
 
+  /* =========================================================================
+     ASSISTANT ANTIBIOCLIC ECBU (ALGORITHMES SPILF / ANTIBIOCLIC + ANTIBIOGRAMME)
+     ========================================================================= */
+  const ANTIBIOCLIC_PROFILS = {
+    cystite_simple: {
+      label: 'Cystite simple',
+      groupe: 'F',
+      url: 'https://antibioclic.com/algorithme/1/2105/1',
+      urlIr: 'https://antibioclic.com/algorithme/2/2133/1',
+      note: 'Femme sans facteur de risque de complication (documentée sur ATBG).',
+      lignes: [
+        { rang: '1re', mol: 'fosfo', nom: 'Fosfomycine trométamol PO', poso: '1 sachet en prise unique à jeun', ciDfg: 10 },
+        { rang: '2e', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 5 jours', blact: true, ir: { '15_30': '500 mg ×2/j pendant 5 jours', '<15': '500 mg ×1/j pendant 5 jours' } },
+        { rang: '3e', mol: 'pivmec', nom: 'Pivmécillinam PO', poso: '400 mg ×2/j pendant 3 jours', blact: true, ir: { '15_30': '200 mg ×2/j pendant 3 jours', '<15': '200 mg ×1/j pendant 3 jours' } },
+        { rang: '4e', mol: 'nitro', nom: 'Nitrofurantoïne PO', poso: '100 mg ×3/j pendant 5 jours', ciDfg: 45, note: 'Allaitement : CI si G6PD' },
+      ],
+    },
+    cystite_risque: {
+      label: 'Cystite à risque',
+      groupe: 'F',
+      url: 'https://antibioclic.com/algorithme/2/2127/1',
+      urlIr: 'https://antibioclic.com/algorithme/2/2133/1',
+      note: '≥ 1 FdR de complication (âge > 75 ans, > 65 ans + fragilité, IR, anomalie uro…).',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 7 jours', blact: true, ir: { '15_30': '500 mg ×2/j pendant 7 jours', '<15': '500 mg ×1/j pendant 7 jours' } },
+        { rang: '2e', mol: 'pivmec', nom: 'Pivmécillinam PO', poso: '400 mg ×2/j pendant 7 jours', blact: true, ir: { '15_30': '200 mg ×2/j pendant 7 jours', '<15': '200 mg ×1/j pendant 7 jours' } },
+        { rang: '3e', mol: 'nitro', nom: 'Nitrofurantoïne PO', poso: '100 mg ×3/j pendant 7 jours', ciDfg: 45 },
+      ],
+    },
+    cystite_grossesse: {
+      label: 'Grossesse',
+      groupe: 'F',
+      url: 'https://antibioclic.com/algorithme/4/2108/1',
+      urlIr: 'https://antibioclic.com/algorithme/4/2108/1',
+      note: 'Cystite gravidique documentée sur ATBG (ECBU de contrôle à J8–J10).',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 7 jours', blact: true, ir: { '15_30': '500 mg ×2/j pendant 7 jours', '<15': '500 mg ×1/j pendant 7 jours' } },
+        { rang: '2e', mol: 'fosfo', nom: 'Fosfomycine trométamol PO', poso: '1 sachet en prise unique à jeun', ciDfg: 10 },
+        { rang: '2e', mol: 'pivmec', nom: 'Pivmécillinam PO', poso: '400 mg ×2/j pendant 7 jours', blact: true, ir: { '15_30': '200 mg ×2/j pendant 7 jours', '<15': '200 mg ×1/j pendant 7 jours' } },
+        { rang: '3e', mol: 'tmp', nom: 'Triméthoprime PO', poso: '300 mg ×1/j pendant 7 jours', ciDfg: 45, note: 'Éviter les 2 premiers mois · CI si IR' },
+        { rang: '4e', mol: 'nitro', nom: 'Nitrofurantoïne PO', poso: '100 mg ×3/j pendant 7 jours', ciDfg: 45 },
+        { rang: '4e', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: '800/160 mg ×2/j pendant 7 jours', ciDfg: 15, ir: { '15_30': '800/160 mg ×1/j pendant 7 jours' }, note: 'Éviter les 2 premiers mois' },
+        { rang: '4e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '1 g ×3/j pendant 7 jours', blact: true, ciDfg: 15, ir: { '15_30': '1 g ×1 à 2/j pendant 7 jours' } },
+      ],
+    },
+    pyelo_simple: {
+      label: 'Pyélo simple',
+      groupe: 'F',
+      url: 'https://antibioclic.com/algorithme/7/2050/1',
+      urlIr: 'https://antibioclic.com/strategie/318/2056/1',
+      hospitSiIr: true,
+      note: 'Relais documenté sans signe de gravité · Réévaluation à 72h. Si IR ou grossesse : hospitalisation.',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '2e', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: '800/160 mg ×2/j pendant 10 jours' },
+        { rang: '3e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '4e', mol: 'levo', nom: 'Lévofloxacine PO', poso: '500 mg ×1/j pendant 7 jours' },
+        { rang: '4e', mol: 'cipro', nom: 'Ciprofloxacine PO', poso: '500 mg ×2/j pendant 7 jours' },
+        { rang: '4e', mol: 'oflo', nom: 'Ofloxacine PO', poso: '200 mg ×2/j pendant 7 jours' },
+        { rang: '5e', mol: 'cefixime', nom: 'Céfixime PO', poso: '200 mg ×2/j pendant 10 jours', blact: true },
+        { rang: '6e', mol: 'ceftriaxone', nom: 'Ceftriaxone IV/IM', poso: '1 g ×1/j pendant 7 jours', blact: true },
+      ],
+    },
+    pyelo_risque: {
+      label: 'Pyélo à risque',
+      groupe: 'F',
+      url: 'https://antibioclic.com/algorithme/8/2072/1',
+      urlIr: 'https://antibioclic.com/strategie/322/2078/1',
+      hospitSiIr: true,
+      note: 'Relais documenté à risque de complication (10 j). Si IR ou grossesse : hospitalisation.',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '2e', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: '800/160 mg ×2/j pendant 10 jours' },
+        { rang: '3e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '4e', mol: 'levo', nom: 'Lévofloxacine PO', poso: '500 mg ×1/j pendant 10 jours' },
+        { rang: '4e', mol: 'cipro', nom: 'Ciprofloxacine PO', poso: '500 mg ×2/j pendant 10 jours' },
+        { rang: '4e', mol: 'oflo', nom: 'Ofloxacine PO', poso: '200 mg ×2/j pendant 10 jours' },
+        { rang: '5e', mol: 'cefixime', nom: 'Céfixime PO', poso: '200 mg ×2/j pendant 10 jours', blact: true },
+        { rang: '6e', mol: 'ceftriaxone', nom: 'Ceftriaxone IV/IM', poso: '1 g ×1/j pendant 10 jours', blact: true },
+      ],
+    },
+    cystite_homme: {
+      label: 'Cystite homme',
+      groupe: 'H',
+      url: 'https://antibioclic.com/algorithme/11/3459/1',
+      urlIr: 'https://antibioclic.com/algorithme/11/3460/1',
+      note: 'Reco SPILF 2026 IU masculine : pas de fluoroquinolones dans la cystite masculine.',
+      lignes: [
+        { rang: '1re', mol: 'fosfo', nom: 'Fosfomycine trométamol PO', poso: '1 sachet à jeun à J1, J3 et J5', ciDfg: 10 },
+        { rang: '2e', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 7 jours', blact: true, ir: { '15_30': '500 mg ×2/j pendant 7 jours', '<15': '500 mg ×1/j pendant 7 jours' } },
+        { rang: '3e', mol: 'pivmec', nom: 'Pivmécillinam PO', poso: '400 mg ×2/j pendant 7 jours', blact: true, ciDfg: 15, ir: { '15_30': '200 mg ×2/j pendant 7 jours' } },
+        { rang: '4e', mol: 'nitro', nom: 'Nitrofurantoïne PO', poso: '100 mg ×3/j pendant 7 jours', ciDfg: 45 },
+        { rang: '5e', mol: 'tmp', nom: 'Triméthoprime PO', poso: '300 mg ×1/j pendant 7 jours', ciDfg: 45, note: 'CI si IR' },
+      ],
+    },
+    pyelo_homme: {
+      label: 'Pyélo homme',
+      groupe: 'H',
+      url: 'https://antibioclic.com/algorithme/12/3464/1',
+      urlIr: 'https://antibioclic.com/algorithme/12/3465/1',
+      hospitSiDfg30: true,
+      note: 'Relais documenté · Hospitalisation si clairance < 30 mL/min.',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '2e', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: '800/160 mg ×2/j pendant 10 jours' },
+        { rang: '3e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '1 g ×3/j pendant 10 jours', blact: true },
+        { rang: '4e', mol: 'levo', nom: 'Lévofloxacine PO', poso: '500 mg ×1/j pendant 7 jours' },
+        { rang: '5e', mol: 'cipro', nom: 'Ciprofloxacine PO', poso: '500 mg ×2/j pendant 7 jours' },
+        { rang: '6e', mol: 'oflo', nom: 'Ofloxacine PO', poso: '200 mg ×2/j pendant 7 jours' },
+        { rang: '7e', mol: 'cefixime', nom: 'Céfixime PO', poso: '200 mg ×2/j pendant 10 jours', blact: true },
+        { rang: '8e', mol: 'ceftriaxone', nom: 'Ceftriaxone IV/IM', poso: '1 g ×1/j pendant 7 jours', blact: true },
+      ],
+    },
+    prostatite: {
+      label: 'Prostatite aiguë',
+      groupe: 'H',
+      url: 'https://antibioclic.com/algorithme/9/2085/1',
+      urlIr: 'https://antibioclic.com/algorithme/9/2086/1',
+      hospitSiDfg30: true,
+      note: 'Durée totale 14 jours · Hospitalisation si clairance < 30 mL/min.',
+      lignes: [
+        { rang: '1re', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: '800/160 mg ×2/j pendant 14 jours' },
+        { rang: '2e', mol: 'cipro', nom: 'Ciprofloxacine PO', poso: '500 mg ×2/j pendant 14 jours' },
+        { rang: '2e', mol: 'levo', nom: 'Lévofloxacine PO', poso: '500 mg ×1/j pendant 14 jours', ir: { '30_45': '500 mg J1 puis 250 mg ×1/j pendant 14 jours' } },
+        { rang: '2e', mol: 'oflo', nom: 'Ofloxacine PO', poso: '200 mg ×2/j pendant 14 jours', ir: { '30_45': '200 mg ×1/j pendant 14 jours' } },
+        { rang: '2e', mol: 'ceftriaxone', nom: 'Ceftriaxone IV/IM', poso: '1 g ×1/j pendant 14 jours', blact: true },
+        { rang: '2e', mol: 'amox', nom: 'Amoxicilline PO', poso: '1 g ×3/j pendant 14 jours', blact: true },
+        { rang: '2e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '1 g ×3/j pendant 14 jours', blact: true },
+        { rang: '2e', mol: 'fosfo', nom: 'Fosfomycine trométamol PO', poso: '1 sachet à jeun 1×/j pendant 14 jours (ou 1j/2 si intolérance)' },
+      ],
+    },
+    cystite_enfant: {
+      label: 'Cystite enfant',
+      groupe: 'E',
+      url: 'https://antibioclic.com/algorithme/5/2413/1',
+      urlIr: 'https://antibioclic.com/algorithme/5/2413/1',
+      note: 'Cystite pédiatrique documentée (5 j). Si insuffisance rénale : avis spécialisé.',
+      lignes: [
+        { rang: '1re', mol: 'amox', nom: 'Amoxicilline PO', poso: '100 mg/kg/j en 3 prises (max 3 g/j) pendant 5 jours', blact: true, ped: { mgKgJ: 100, maxJ: 3000, prises: 3, unite: 'mg' } },
+        { rang: '2e', mol: 'amox_clav', nom: 'Amoxicilline-ac. clavulanique PO', poso: '80 mg/kg/j en 3 prises (max 3 g/j) pendant 5 jours', blact: true, ped: { mgKgJ: 80, maxJ: 3000, prises: 3, unite: 'mg' } },
+        { rang: '2e', mol: 'cotrim', nom: 'Cotrimoxazole PO', poso: 'SMX 30 + TMP 6 mg/kg/j en 2 prises (max adulte) pendant 5 jours', ped: { mgKgJ: 30, maxJ: 1600, prises: 2, unite: 'mg SMX' } },
+        { rang: '2e', mol: 'cefixime', nom: 'Céfixime PO', poso: '4 mg/kg toutes les 12h (max 400 mg/j) pendant 5 jours', blact: true, ped: { mgKgJ: 8, maxJ: 400, prises: 2, unite: 'mg' } },
+      ],
+    },
+  };
+
+  function normaliserCleAtb(nomBrut) {
+    const s = simple(nomBrut);
+    if (!s) return '';
+    if (/augmentin|amoxicilline.*clav|clavulan/.test(s)) return 'amox_clav';
+    if (/^amoxicilline\b|^ampicilline\b/.test(s)) return 'amox';
+    if (/mecillinam/.test(s)) return 'pivmec';
+    if (/fosfomycine/.test(s)) return 'fosfo';
+    if (/nitrofuranto|furadantine/.test(s)) return 'nitro';
+    if (/cotrimoxazole|bactrim|sulfamethoxazole|trimethoprime.*sulfa/.test(s)) return 'cotrim';
+    if (/^trimethoprime\b/.test(s)) return 'tmp';
+    if (/cefixime/.test(s)) return 'cefixime';
+    if (/ceftriaxone|cefotaxime/.test(s)) return 'ceftriaxone';
+    if (/levofloxacine/.test(s)) return 'levo';
+    if (/ciprofloxacine/.test(s)) return 'cipro';
+    if (/ofloxacine/.test(s)) return 'oflo';
+    return '';
+  }
+
+  function statutAtbSurAntibiogramme(molKey, ecbu) {
+    if (!ecbu) return 'NT';
+    const check = (arr) => (arr || []).some((n) => normaliserCleAtb(n) === molKey);
+    if (check(ecbu.atbR)) return 'R';
+    if (check(ecbu.atbI)) return 'I';
+    if (check(ecbu.atbS)) return 'S';
+    return 'NT';
+  }
+
+  function profilAntibioclicParDefaut(infos) {
+    if (Number.isFinite(infos.ageAns) && infos.ageAns < 15) return 'cystite_enfant';
+    if (infos.sexe === 'H') return 'cystite_homme';
+    if (Number.isFinite(infos.ageAns) && infos.ageAns >= 75) return 'cystite_risque';
+    return 'cystite_simple';
+  }
+
+  function evaluerAntibioclicEcbu(b, infos, profilKey, dfgKey, allergieBlact) {
+    const prof = ANTIBIOCLIC_PROFILS[profilKey] || ANTIBIOCLIC_PROFILS.cystite_simple;
+    const dfgNum = dfgKey === 'ok' ? 90 : dfgKey === '30_45' ? 38 : dfgKey === '15_30' ? 22 : 10;
+    const estIr = dfgKey !== 'ok';
+    const hospitReco = Boolean((prof.hospitSiIr && estIr) || (prof.hospitSiDfg30 && dfgNum < 30));
+    const bacterie = b?.microbio?.germes?.[0] || '';
+    const sBact = simple(bacterie);
+
+    const options = prof.lignes.map((l) => {
+      const statutAtbg = statutAtbSurAntibiogramme(l.mol, b?.ecbu);
+      let excluRaison = '';
+      if (statutAtbg === 'R') excluRaison = 'Résistant (R) sur ATBG';
+      else if (statutAtbg === 'I') excluRaison = 'Intermédiaire (I) sur ATBG';
+      else if (allergieBlact && l.blact) excluRaison = 'Allergie β-lactamines';
+      else if (l.ciDfg && dfgNum < l.ciDfg) excluRaison = `CI si DFG < ${l.ciDfg} mL/min`;
+      else if (/proteus/.test(sBact) && l.mol === 'nitro') excluRaison = 'Résistance naturelle Proteus';
+      else if (/saprophyticus/.test(sBact) && l.mol === 'fosfo') excluRaison = 'Résistance naturelle S. saprophyticus';
+      else if (/enterococ/.test(sBact) && ['cefixime', 'ceftriaxone', 'cotrim'].includes(l.mol)) excluRaison = 'Résistance naturelle Enterococcus';
+
+      let posoEff = (estIr && l.ir && l.ir[dfgKey]) ? l.ir[dfgKey] : l.poso;
+      let doseCalc = '';
+      if (l.ped && Number.isFinite(infos.poidsKg) && infos.poidsKg > 2 && infos.poidsKg < 60) {
+        const jMg = Math.min(Math.round(l.ped.mgKgJ * infos.poidsKg), l.ped.maxJ);
+        const parPrise = Math.round(jMg / l.ped.prises);
+        doseCalc = `${infos.poidsKg} kg → ≈ ${parPrise} ${l.ped.unite} ×${l.ped.prises}/j (${jMg} ${l.ped.unite}/j)`;
+      }
+      return { ...l, statutAtbg, excluRaison, posoEff, doseCalc };
+    });
+
+    const recommandee = options.find((o) => !o.excluRaison && o.statutAtbg === 'S')
+      || options.find((o) => !o.excluRaison)
+      || null;
+
+    return {
+      profilKey,
+      prof,
+      bacterie,
+      hospitReco,
+      url: estIr && prof.urlIr ? prof.urlIr : prof.url,
+      options,
+      recommandee,
+    };
+  }
+
+  function construireEncadreAntibioclic(b, infos) {
+    const dossierId = dossierActifIdRegul();
+    if (regulEtat.abclic.dossierId !== dossierId) {
+      regulEtat.abclic = {
+        dossierId,
+        profil: profilAntibioclicParDefaut(infos),
+        dfg: 'ok',
+        allergieBlact: false,
+        ouvert: true,
+      };
+    }
+    if (!ANTIBIOCLIC_PROFILS[regulEtat.abclic.profil]) {
+      regulEtat.abclic.profil = profilAntibioclicParDefaut(infos);
+    }
+
+    const ev = evaluerAntibioclicEcbu(b, infos, regulEtat.abclic.profil, regulEtat.abclic.dfg, regulEtat.abclic.allergieBlact);
+    const box = document.createElement('div');
+    box.style.cssText = 'margin-top:4px;border:1.5px solid #0284c7;border-radius:8px;overflow:hidden;background:#fff';
+
+    // En-tête Antibioclic + bouton lien direct + repli
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px;padding:5px 8px;background:#0284c7;color:#fff;font-size:11px;font-weight:700';
+    const titre = document.createElement('span');
+    titre.textContent = `Antibioclic · ${ev.prof.label}`;
+    head.append(titre);
+    const acts = document.createElement('span');
+    acts.style.cssText = 'display:flex;gap:4px;align-items:center';
+    const bLien = document.createElement('button');
+    bLien.type = 'button';
+    bLien.textContent = 'Antibioclic ↗';
+    bLien.title = `Ouvrir directement ${ev.prof.label} sur Antibioclic`;
+    bLien.style.cssText = 'border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.18);color:#fff;border-radius:4px;padding:1px 6px;font-size:10.5px;font-weight:700;cursor:pointer';
+    bLien.onclick = () => window.open(ev.url, '_blank', 'noopener');
+    const bTog = document.createElement('button');
+    bTog.type = 'button';
+    bTog.textContent = regulEtat.abclic.ouvert ? '−' : '+';
+    bTog.style.cssText = 'border:0;background:rgba(255,255,255,.22);color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700;cursor:pointer';
+    bTog.onclick = () => { regulEtat.abclic.ouvert = !regulEtat.abclic.ouvert; majUI(true); };
+    acts.append(bLien, bTog);
+    head.append(acts);
+    box.append(head);
+
+    if (!regulEtat.abclic.ouvert) return box;
+
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:6px 7px;display:flex;flex-direction:column;gap:5px;font-size:11px';
+
+    // Sélecteur rapide de situation (filtré selon sexe/âge, avec bascule possible)
+    const profilsDispo = (Number.isFinite(infos.ageAns) && infos.ageAns < 15)
+      ? ['cystite_enfant']
+      : (infos.sexe === 'H'
+        ? ['cystite_homme', 'pyelo_homme', 'prostatite']
+        : ['cystite_simple', 'cystite_risque', 'cystite_grossesse', 'pyelo_simple', 'pyelo_risque']);
+
+    const rowProf = document.createElement('div');
+    rowProf.style.cssText = 'display:flex;flex-wrap:wrap;gap:3px';
+    for (const pk of profilsDispo) {
+      const p = ANTIBIOCLIC_PROFILS[pk];
+      const on = regulEtat.abclic.profil === pk;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = p.label;
+      chip.style.cssText = on
+        ? 'padding:2px 6px;border-radius:5px;border:1px solid #0284c7;background:#0284c7;color:#fff;font-size:10.5px;font-weight:700;cursor:pointer'
+        : 'padding:2px 6px;border-radius:5px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:10.5px;font-weight:600;cursor:pointer';
+      chip.onclick = () => { regulEtat.abclic.profil = pk; majUI(true); };
+      rowProf.append(chip);
+    }
+    body.append(rowProf);
+
+    // Modificateurs rapides : DFG + Allergie β-lactamines
+    const rowMod = document.createElement('div');
+    rowMod.style.cssText = 'display:flex;flex-wrap:wrap;gap:3px;align-items:center';
+    for (const [dk, dl] of [['ok', 'DFG>45'], ['30_45', '30-45'], ['15_30', '15-30'], ['<15', '<15']]) {
+      const on = regulEtat.abclic.dfg === dk;
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.textContent = dl;
+      c.style.cssText = on
+        ? 'padding:2px 5px;border-radius:4px;border:1px solid #0f766e;background:#0f766e;color:#fff;font-size:10px;font-weight:700;cursor:pointer'
+        : 'padding:2px 5px;border-radius:4px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:10px;cursor:pointer';
+      c.onclick = () => { regulEtat.abclic.dfg = dk; majUI(true); };
+      rowMod.append(c);
+    }
+    const bAll = document.createElement('button');
+    bAll.type = 'button';
+    bAll.textContent = 'Allergie β-lact';
+    bAll.style.cssText = regulEtat.abclic.allergieBlact
+      ? 'padding:2px 6px;border-radius:4px;border:1px solid #dc2626;background:#dc2626;color:#fff;font-size:10px;font-weight:700;cursor:pointer;margin-left:auto'
+      : 'padding:2px 6px;border-radius:4px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:10px;cursor:pointer;margin-left:auto';
+    bAll.onclick = () => { regulEtat.abclic.allergieBlact = !regulEtat.abclic.allergieBlact; majUI(true); };
+    rowMod.append(bAll);
+    body.append(rowMod);
+
+    if (ev.hospitReco) {
+      body.append(Object.assign(document.createElement('div'), {
+        textContent: '⚠ Insuffisance rénale dans cette indication : hospitalisation recommandée (Antibioclic).',
+        style: 'padding:5px 7px;background:#fef2f2;border:1px solid #fecaca;border-left:3px solid #dc2626;border-radius:5px;color:#b91c1c;font-weight:700;font-size:11px',
+      }));
+    }
+
+    // Liste des intentions (1re, 2e, 3e…) croisées avec l'antibiogramme
+    const list = document.createElement('div');
+    list.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+    let topSurligne = false;
+    for (const o of ev.options) {
+      const estTop = !topSurligne && !o.excluRaison && (o === ev.recommandee);
+      if (estTop) topSurligne = true;
+      const item = document.createElement('div');
+      if (o.excluRaison) {
+        item.style.cssText = 'padding:4px 6px;border-radius:5px;background:#f8fafc;border:1px solid #e2e8f0;color:#94a3b8;font-size:10.5px;display:flex;justify-content:space-between;gap:4px';
+        item.append(
+          Object.assign(document.createElement('span'), { textContent: `${o.rang} · ${o.nom}`, style: 'text-decoration:line-through' }),
+          Object.assign(document.createElement('span'), { textContent: o.excluRaison, style: 'color:#b91c1c;font-weight:700;white-space:nowrap' }),
+        );
+      } else {
+        item.style.cssText = estTop
+          ? 'padding:6px 7px;border-radius:6px;background:#f0fdf4;border:1.5px solid #16a34a;color:#0f172a;display:flex;flex-direction:column;gap:2px'
+          : 'padding:4px 7px;border-radius:5px;background:#fff;border:1px solid #e2e8f0;color:#1e293b;display:flex;flex-direction:column;gap:2px';
+        const topLine = document.createElement('div');
+        topLine.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
+        const left = document.createElement('span');
+        left.style.fontWeight = estTop ? '800' : '700';
+        left.style.color = estTop ? '#15803d' : '#1e293b';
+        left.textContent = `${o.rang} · ${o.nom}`;
+        const right = document.createElement('span');
+        right.style.cssText = 'display:flex;align-items:center;gap:4px';
+        const tagS = document.createElement('span');
+        tagS.textContent = o.statutAtbg === 'S' ? 'S' : 'Non testé';
+        tagS.style.cssText = o.statutAtbg === 'S'
+          ? 'padding:1px 5px;border-radius:4px;background:#dcfce7;color:#15803d;font-weight:800;font-size:10px'
+          : 'padding:1px 5px;border-radius:4px;background:#fef3c7;color:#92400e;font-weight:700;font-size:9.5px';
+        const bIns = document.createElement('button');
+        bIns.type = 'button';
+        bIns.textContent = '+ CAT';
+        bIns.title = 'Insérer cette prescription dans CAT';
+        bIns.style.cssText = 'border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:4px;padding:1px 5px;font-size:10px;font-weight:600;cursor:pointer';
+        bIns.onclick = () => {
+          const phrase = `ECBU positif${ev.bacterie ? ' à ' + ev.bacterie : ''} — ${o.nom} : ${o.doseCalc || o.posoEff}.`;
+          insererTexteCATRegul(phrase);
+        };
+        right.append(tagS, bIns);
+        topLine.append(left, right);
+        item.append(topLine);
+        item.append(Object.assign(document.createElement('div'), { textContent: o.posoEff, style: 'font-size:10.5px;color:#334155' }));
+        if (o.doseCalc) {
+          item.append(Object.assign(document.createElement('div'), { textContent: o.doseCalc, style: 'font-size:10.5px;font-weight:700;color:#0369a1' }));
+        }
+        if (o.note) {
+          item.append(Object.assign(document.createElement('div'), { textContent: o.note, style: 'font-size:10px;color:#64748b;font-style:italic' }));
+        }
+      }
+      list.append(item);
+    }
+    if (!ev.recommandee) {
+      list.append(Object.assign(document.createElement('div'), {
+        textContent: '⚠ Aucune option orale compatible dans ce profil — avis infectiologue / vérifier Antibioclic.',
+        style: 'padding:5px 7px;background:#fef2f2;color:#b91c1c;border-radius:5px;font-weight:700;font-size:11px',
+      }));
+    }
+    body.append(list);
+
+    if (ev.prof.note) {
+      body.append(Object.assign(document.createElement('div'), {
+        textContent: ev.prof.note,
+        style: 'font-size:10px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:3px',
+      }));
+    }
+    box.append(body);
+    return box;
+  }
+
   function rendreCorpsRegulation(serveurBloque, forcer) {
     const infos = lireInfosRegulFiche();
     const dossierIdCourant = dossierActifIdRegul();
@@ -3804,6 +4208,7 @@
       reglagesOuverts,
       infos,
       obs: obsObj ? { m: obsObj.medecin, d: obsObj.date, mo: obsObj.motif, t: obsObj.texte } : null,
+      abclic: { p: regulEtat.abclic.profil, d: regulEtat.abclic.dfg, a: regulEtat.abclic.allergieBlact, o: regulEtat.abclic.ouvert },
       tagActuel,
       statut: regulEtat.statut,
       bilan: regulEtat.bilan ? { pdfSeul: regulEtat.bilan.pdfSeul, estEcbu: regulEtat.bilan.estEcbu, estImagerie: regulEtat.bilan.estImagerie, sig: regulEtat.bilan.sig || '' } : null,
@@ -3984,7 +4389,13 @@
           boxM.style.cssText = 'padding:5px 8px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:800';
           boxM.textContent = b.microbio.sterile ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
         }
+        boxM.append(document.createTextNode(''));
         cardBio.append(boxM);
+      }
+
+      // 3c-bis. Assistant Antibioclic ECBU dès qu'un ECBU est positif avec germe et/ou antibiogramme
+      if (b.estEcbu && (b.microbio?.positif || b.ecbu?.aAntibiogramme)) {
+        cardBio.append(construireEncadreAntibioclic(b, infos));
       }
 
       if (!b.pdfSeul && !b.estImagerie) {
