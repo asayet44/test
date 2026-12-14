@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.41
+// @version      2.42
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.41';
+  const VERSION_COPILOTE = '2.42';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1725,9 +1725,9 @@
   const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w/i;
   const RE_ECBU_CLES = /\b(ECBU|UROCULTURE|CYTOLOGIE URINAIRE|BACT[EÉ]RIOLOGIE URINAIRE|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE DES URINES|LEUCOCYTURIE|H[EÉ]MATURIE|ANTIBIOGRAMME|UFC\/mL|ESCHERICHIA COLI|E\.\s*COLI|KLEBSIELLA|PROTEUS|ENTEROCOCCUS|ENTEROBACTER|PSEUDOMONAS|STAPHYLOCOCCUS SAPROPHYTICUS|STREPTOCOCCUS AGALACTIAE|CULTURE ST[EÉ]RILE|FLORE POLYMORPHE)\b/i;
   const RE_SIGNATURE_BILAN = /(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|IONOGRAMME|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i;
-  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+demande\s*:|Date\s+de\s+Naissance\s*:|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT)|BLG\s|ARNOFR\b|CJV\b|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
+  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+demande\s*:|Date\s+de\s+Naissance\s*:|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT|LES\s+SORINIERES)|\d+\s+(?:r|rue|bd|av|avenue|impasse)\b.*-\s*\d{5}|BLG\s|ARNOFR\b|CJV\b|SOR\s|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
   const RE_BOILERPLATE_LABO = /(?:alerte\s+ANSM|pic\s+IgM|pr[eé]l[eè]vement\s+de\s+contr[oô]le|clairance\s+vraie|recueil\s+des\s+urines\s+de\s+24\s*h|AUTOMATE\s+(?:ROCHE|SYSMEX|STAGO|BECKMAN|ABBOTT|SIEMENS)|Technique\s+(?:enzymatique|colorim[eé]trique|immun|par\s+potentiom)|Immunoturbidim[eé]trie|formule\s+de\s+Friedewald|femme\s+enceinte\s+doit\s+[eê]tre|SFD\s+et\s+du\s+CNGOF|Guidelines\s+ESC|niveau\s+de\s+risque\s+coronaire|tabagisme,\s+la\s+pression|Valeur\s+(?:r[eé]f[eé]rence|souhaitable|critique)|Aspect\s+du\s+s[eé]rum|Poids\s+en\s+kgs|En\s+cas\s+de\s+valeur\s+perturb[eé]e|En\s+cas\s+de\s+doute\s+ou\s+de\s+r[eé]sultat|En\s+pr[eé]sence\s+de\s+facteurs\s+de\s+risque)/i;
-  const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|EXPLORATION D'UNE ANOMALIE LIPIDIQUE|BILAN LIPIDIQUE|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
+  const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|EXPLORATION D'UNE ANOMALIE LIPIDIQUE|BILAN LIPIDIQUE|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|MYCOLOGIE|VIROLOGIE|BIOLOGIE\s+MOL[EÉ]CULAIRE|COPROCULTURE|PARASITOLOGIE[^\n]*|EXAMEN\s+PARASITOLOGIQUE[^\n]*|SELLES|PR[EÉ]L[EÈ]VEMENT[^\n]*|PCR[^\n]*|RECHERCHE\s+DE[^\n]*|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|IMMUNO[-\s]*S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
 
   const ESSENTIELS_ORDRE = [
     { key: 'hb', label: 'Hémoglobine', re: /^H[eé]moglobine\b/i },
@@ -2181,7 +2181,10 @@
     const estEcbu = RE_ECBU_CLES.test(texte);
     const mDatePrel = texte.match(/pr[eé]lev[eé]\s+le\s+(\d{2}[/-]\d{2}[/-]\d{4}(?:\s+(?:[àa]\s+)?\d{2}:\d{2})?)/i);
     const datePrelev = mDatePrel ? propre(mDatePrel[1]) : '';
-    const lignes = joindreLignesApicrypt(texte);
+    const lignesBrutes = joindreLignesApicrypt(texte);
+    // Coupe le bloc administratif initial BIOLIANCE avant la ligne « ======== » (nom/adresse/NIR/site)
+    const idxSepEq = lignesBrutes.findIndex((l, idx) => idx < 25 && /^={10,}$/.test(l));
+    const lignes = idxSepEq >= 0 ? lignesBrutes.slice(idxSepEq + 1) : lignesBrutes;
 
     const sections = [];
     let secCourante = { titre: 'Résultats', lignes: [] };
@@ -2235,7 +2238,7 @@
       } else if (l.length >= 4 && l.length <= 220) {
         const estAtbS = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bS\b/i.test(l);
         const estAtbR = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bR\b/i.test(l);
-        if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire|anormal|r[eé]sultat|analyse|examen/i.test(l)) {
+        if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire|anormal|r[eé]sultat|analyse|examen|absence|pr[eé]sence|d[eé]tect[eé]|identifi[eé]|recherche|salmonell|shigell|campylobacter|yersinia|rotavirus|ad[eé]novirus|norovirus|clostrid|parasite|kyste|oeuf|amibe|levure|candida|sang|selles/i.test(l)) {
           secCourante.lignes.push({ kind: 'texte', texte: l, estAtbS, estAtbR });
         }
       }
@@ -2405,7 +2408,9 @@
       if (mesures.length) box.append(creerTableauMesures(mesures, false));
       for (const tx of textes) {
         const p = document.createElement('div');
-        p.style.cssText = 'padding:3px 8px;font-size:11.5px;' + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : tx.estAtbR ? 'color:#b91c1c;font-weight:600;background:#fef2f2' : 'color:#334155');
+        const estPos = !tx.estAtbS && !tx.estAtbR && !/\b(?:non\s+d[eé]tect[eé]|absence\s+de|n[eé]gatif|st[eé]rile)\b/i.test(tx.texte)
+          && /\b(?:positif|positive|pr[eé]sence\s+de|d[eé]tect[eé]e?|anormal)\b/i.test(tx.texte);
+        p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;' + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : (tx.estAtbR || estPos) ? 'color:#b91c1c;font-weight:700;background:#fef2f2' : 'color:#334155');
         p.textContent = tx.texte;
         box.append(p);
       }
@@ -2489,7 +2494,7 @@
       }
     }
     rawEl.dataset.cpBilanRaw = '1';
-    const aContenuLisible = b.estImagerie || b.nbMesures > 0;
+    const aContenuLisible = b.estImagerie || b.nbMesures > 0 || b.sections.length > 0 || (b.lignesPropres?.length >= 2);
     const masquerBrut = aContenuLisible && !regulEtat.texteBrut;
     const sigNow = `${b.sig}|${masquerBrut ? 1 : 0}`;
     if (existant && existant.dataset.sig === sigNow) {
@@ -2509,7 +2514,7 @@
     const nbAnom = b.anomaliesMajeures.length;
     const titreBar = b.estImagerie
       ? `Imagerie${b.datePrelev ? ' · ' + b.datePrelev : ''}`
-      : `${b.estEcbu ? 'ECBU' : 'Bilan'}${b.datePrelev ? ' · ' + b.datePrelev : ''}${!b.nbMesures ? ' · texte / PDF' : nbAnom ? ` · ${nbAnom} hors norme(s)` : ' · RAS'}`;
+      : `${b.estEcbu ? 'ECBU' : 'Bilan'}${b.datePrelev ? ' · ' + b.datePrelev : ''}${!b.nbMesures ? (aContenuLisible ? ' · compte-rendu' : ' · texte / PDF') : nbAnom ? ` · ${nbAnom} hors norme(s)` : ' · RAS'}`;
     bar.append(Object.assign(document.createElement('span'), { textContent: titreBar }));
     const acts = document.createElement('span');
     acts.style.cssText = 'display:flex;gap:4px;align-items:center';
