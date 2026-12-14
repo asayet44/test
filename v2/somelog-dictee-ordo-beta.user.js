@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.15
+// @version      0.16
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -45,6 +45,7 @@
      ========================================================================= */
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const propre = (t) => (t || '').replace(/[\u200b-\u200d\ufeff\u00a0]/g, ' ').replace(/\s+/g, ' ').trim();
+  const sansAccents = (t) => propre(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const simple = (t) => propre(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[’']/g, "'").replace(/[-–—]/g, ' ').replace(/\s+/g, ' ').trim();
   const estUI = (el) => Boolean(el?.closest?.('[id^="cp-"], [id^="copilote-"], [id^="sr-"]'));
@@ -285,7 +286,7 @@
      1ère intention par défaut ; 2e intention / alternatives UNIQUEMENT si précisé
      ========================================================================= */
   const RE_2E_INT = /\b(?:2\s*(?:[eè]me|e|nde?)|deuxi[eè]me|seconde?)\s+intention\b|\ballergie\s*(?:b[eé]nigne\s*)?(?:[àa]\s*la\s*)?p[eé]ni/i;
-  const RE_CI_BETA = /\bci\s*b[eê]ta|contre[\s-]*indication\s*(?:aux\s*)?b[eê]ta/i;
+  const RE_CI_BETA = /\bci\s*(?:b[eê]ta|β)|contre[\s-]*indication\s*(?:aux\s*)?(?:b[eê]ta|β)/i;
 
   const PROTOCOLES_ANTIBIOCLIC = [
     // ==================== OTITE MOYENNE AIGUË (MAJ oct 2024 / janv 2025) ====================
@@ -1305,7 +1306,8 @@
   }
 
   function resoudreProtocoleAntibioclic(texteLigne, _tranche, contexteDiag = '') {
-    const plein = `${texteLigne || ''} ${contexteDiag || ''}`.trim();
+    const plein = sansAccents(`${texteLigne || ''} ${contexteDiag || ''}`);
+    const ligne = sansAccents(texteLigne || '');
     if (!plein) return null;
     const ageAns = lireAgeAns();
     const candidats = protocolesPourAge(ageAns);
@@ -1318,10 +1320,11 @@
     }
 
     // 2. Détermine l'intention demandée : 1ère intention PAR DÉFAUT, 2e intention UNIQUEMENT si explicitement précisée
-    const veutCI = RE_CI_BETA.test(plein) || /\b(?:pristinam|pyostac)/i.test(texteLigne || '');
+    const veutCI = RE_CI_BETA.test(plein) || /\b(?:pristinam|pyostac)/i.test(ligne);
     const veut2e = RE_2E_INT.test(plein)
-      || /\b(?:dentaire|comorb|grippe|[eé]chec|fdr|s[eé]v[eè]re)\b/i.test(texteLigne || '')
-      || /\b(?:c[eé]furox|zinnat|cefpo|orelox|augmentin|clav|clarithro|doxy|selexid|pivm|cipro)\b/i.test(texteLigne || '');
+      || (/\ballergie\b/i.test(ligne) && !/\b(?:pas\s+d['’]|sans)\s*allergie\b/i.test(ligne))
+      || /\b(?:dentaire|comorb|grippe|[eé]chec|fdr|s[eé]v[eè]re)\b/i.test(ligne)
+      || /\b(?:c[eé]furox|zinnat|cefpo|orelox|augmentin|clav|clarithro|doxy|selexid|pivm|cipro)\b/i.test(ligne);
     const ordres = veutCI ? [3, 2] : veut2e ? [2] : [1];
 
     for (const intent of ordres) {
