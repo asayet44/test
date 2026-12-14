@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.54
+// @version      2.55
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.54';
+  const VERSION_COPILOTE = '2.55';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1781,6 +1781,7 @@
     bilan: null,
     derniereObserv: { dossierId: '', medecin: '', date: '', motif: '', texte: '' },
     abclic: { dossierId: '', profil: '', dfg: 'ok', allergieBlact: false, ouvert: true },
+    email: { dossierId: '', valeur: '' },
     statut: '',
     autoOuvertSig: '',
     filtreFile: 'tous',
@@ -1905,7 +1906,10 @@
     const mPoids = bodyTxtAll.match(/\(\d{2}\/\d{2}\/\d{4}\)\s*(\d{1,3}(?:[.,]\d)?)\s*kg\b/i)
       || t.match(/\b(\d{1,3}(?:[.,]\d)?)\s*kg\b/i);
     const poidsKg = mPoids ? parseFloat(mPoids[1].replace(',', '.')) : null;
-    return { nom, age, sexe, ageAns, poidsKg, tel, telFmt, motif, atcd, vu };
+    // Cherche un éventuel email patient/confrère dans la fiche (hors adresses labo / APICRYPT / SOS)
+    const emails = [...t.matchAll(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g)].map((m) => m[1]);
+    const emailPatient = emails.find((e) => !/apicrypt|iris-grim|labo\.|bioliance|laborizon|biogroup|sos\.medecins|somenor/i.test(e)) || '';
+    return { nom, age, sexe, ageAns, poidsKg, emailPatient, tel, telFmt, motif, atcd, vu };
   }
 
   function reparerMojibakeUtf8(s) {
@@ -4186,11 +4190,48 @@
     return box;
   }
 
+  function ouvrirMailtoRegul(emailDest, infos, b) {
+    const dest = propre(emailDest || '');
+    const sujet = b?.estImagerie
+      ? 'Résultat d’imagerie — SOS Médecins Nantes'
+      : (b?.estEcbu ? 'Résultat ECBU — SOS Médecins Nantes' : 'Résultats d’examens — SOS Médecins Nantes');
+    const lignes = ['Bonjour,', ''];
+    if (b && !b.pdfSeul) {
+      if (b.estImagerie && b.imagerie) {
+        const conc = b.imagerie.conclusion?.length ? b.imagerie.conclusion.join(' ') : (b.imagerie.resultats?.join(' ') || '');
+        lignes.push('Suite à votre examen d’imagerie, voici la conclusion :');
+        if (conc) lignes.push(conc);
+      } else if (b.estEcbu && b.microbio?.sterile) {
+        lignes.push('Votre examen cytobactériologique des urines (ECBU) est revenu stérile (absence d’infection bactérienne).');
+      } else if (b.estEcbu && (b.microbio?.positif || b.ecbu?.aAntibiogramme)) {
+        const ev = evaluerAntibioclicEcbu(b, infos, regulEtat.abclic.profil || profilAntibioclicParDefaut(infos), regulEtat.abclic.dfg, regulEtat.abclic.allergieBlact);
+        lignes.push(`Votre ECBU est revenu positif${ev.bacterie ? ' à ' + ev.bacterie : ''}.`);
+        if (ev.recommandee) {
+          lignes.push(`Traitement adapté : ${ev.recommandee.nom} — ${ev.recommandee.doseCalc || ev.recommandee.posoEff}.`);
+        }
+      } else if (estBioStrictementNormale(b)) {
+        lignes.push('Vos résultats biologiques sont revenus rassurants / normaux, sans modification thérapeutique nécessaire.');
+      } else if (b.anomaliesMajeures?.length) {
+        lignes.push('Veuillez trouver ci-joint vos résultats d’examens.');
+      } else {
+        lignes.push('Veuillez trouver ci-joint vos résultats d’examens.');
+      }
+    } else {
+      lignes.push('Veuillez trouver ci-joint les éléments suite à votre consultation.');
+    }
+    lignes.push('', 'Bien cordialement,', 'SOS Médecins Nantes');
+    const url = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent(sujet)}&body=${encodeURIComponent(lignes.join('\n'))}`;
+    window.location.href = url;
+  }
+
   function rendreCorpsRegulation(serveurBloque, forcer) {
     const infos = lireInfosRegulFiche();
     const dossierIdCourant = dossierActifIdRegul();
     if (dossierIdCourant && regulEtat.derniereObserv.dossierId !== dossierIdCourant) {
       regulEtat.derniereObserv = { dossierId: dossierIdCourant, medecin: '', date: '', motif: '', texte: '' };
+    }
+    if (dossierIdCourant && regulEtat.email.dossierId !== dossierIdCourant) {
+      regulEtat.email = { dossierId: dossierIdCourant, valeur: infos.emailPatient || '' };
     }
     lireResumeObservDansDom();
     const bilanLive = analyserBilanDansPage();
@@ -4449,6 +4490,34 @@
     }
     secCat.append(gCat);
     corps.append(secCat);
+
+    // 4-bis. Envoi mail rapide (mailto:)
+    const secMail = document.createElement('div');
+    secMail.className = 'rg-card';
+    const rowMail = document.createElement('div');
+    rowMail.style.cssText = 'display:flex;gap:5px;align-items:center';
+    const inpMail = document.createElement('input');
+    inpMail.type = 'email';
+    inpMail.placeholder = 'Email (patient / pharmacie / confrère)…';
+    inpMail.value = regulEtat.email.valeur || '';
+    inpMail.style.cssText = 'flex:1;min-width:0;padding:5px 7px;border:1px solid #cbd5e1;border-radius:6px;font-size:11.5px;color:#0f172a;background:#fff;outline:none';
+    inpMail.oninput = () => { regulEtat.email.valeur = inpMail.value; };
+    inpMail.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ouvrirMailtoRegul(inpMail.value, infos, regulEtat.bilan);
+      }
+    };
+    const bMail = document.createElement('button');
+    bMail.type = 'button';
+    bMail.className = 'btn btn-blue';
+    bMail.textContent = '✉ Mail';
+    bMail.title = 'Ouvrir un mail pré-rempli (mailto:) dans ton client mail';
+    bMail.style.cssText = 'width:auto;padding:5px 9px;white-space:nowrap;font-size:11px';
+    bMail.onclick = () => ouvrirMailtoRegul(inpMail.value, infos, regulEtat.bilan);
+    rowMail.append(inpMail, bMail);
+    secMail.append(rowMail);
+    corps.append(secMail);
 
     // 5. Remise en liste rapide (batching ECBU / Rappel / Attente)
     const secAtt = document.createElement('div');
