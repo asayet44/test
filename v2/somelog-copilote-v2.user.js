@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.56
+// @version      2.57
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.56';
+  const VERSION_COPILOTE = '2.57';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -3132,11 +3132,12 @@
     return commentaireReellementVisible();
   }
 
-  async function insererTexteCATRegul(texte) {
+  async function insererTexteCATRegul(texte, ecraserAuto = false) {
     const champ = await allerSurCATRegul();
     if (!champ) { regulEtat.statut = 'Champ CAT introuvable'; majUI(true); return false; }
     const actuel = propre(champ.value);
-    const nouveau = !actuel ? texte : (actuel.includes(texte.slice(0, 24)) ? actuel : `${actuel}\n${texte}`);
+    const remplacer = !actuel || (ecraserAuto && /^bio\s+normale\.?$/i.test(actuel));
+    const nouveau = remplacer ? texte : (actuel.includes(texte.slice(0, 24)) ? actuel : `${actuel}\n${texte}`);
     setValue(champ, nouveau.slice(0, 1000));
     if (lireCfg().hospitNon && !hospitEstCochee()) await cocherHospitNon();
     regulEtat.statut = 'CAT remplie';
@@ -4538,15 +4539,26 @@
     corps.append(secAtt);
 
     // 6. Validation express
-    const rowVal = document.createElement('div');
-    rowVal.className = 'ligne-btn';
+    const rowExpress = document.createElement('div');
+    rowExpress.className = 'ligne-btn';
     const bNormVal = creerBtn('Bio normale → ✔', 'btn-sec', async () => {
       const ok = await insererTexteCATRegul('Bio normale');
       if (!ok) return;
       await validerFicheRegulation(true);
     });
     bNormVal.style.textAlign = 'center';
-    rowVal.append(bNormVal, creerBtn('Valider la fiche', 'btn-ok', validerFicheRegulation));
+    const bDoublonVal = creerBtn('Doublon → ✔', 'btn-sec', async () => {
+      const ok = await insererTexteCATRegul('Doublon', true);
+      if (!ok) return;
+      await validerFicheRegulation(true);
+    });
+    bDoublonVal.style.textAlign = 'center';
+    rowExpress.append(bNormVal, bDoublonVal);
+    corps.append(rowExpress);
+
+    const rowVal = document.createElement('div');
+    rowVal.className = 'ligne-btn';
+    rowVal.append(creerBtn('Valider la fiche', 'btn-ok', () => validerFicheRegulation(false)));
     corps.append(rowVal);
 
     if (regulEtat.statut) {
