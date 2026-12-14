@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.47
+// @version      2.48
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.47';
+  const VERSION_COPILOTE = '2.48';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1726,7 +1726,7 @@
   const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w/i;
   const RE_ECBU_CLES = /\b(ECBU|UROCULTURE|CYTOLOGIE URINAIRE|BACT[EÉ]RIOLOGIE URINAIRE|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE DES URINES|LEUCOCYTURIE|H[EÉ]MATURIE|ANTIBIOGRAMME|UFC\/mL|ESCHERICHIA COLI|E\.\s*COLI|KLEBSIELLA|PROTEUS|ENTEROCOCCUS|ENTEROBACTER|PSEUDOMONAS|STAPHYLOCOCCUS SAPROPHYTICUS|STREPTOCOCCUS AGALACTIAE|CULTURE ST[EÉ]RILE|FLORE POLYMORPHE)\b/i;
   const RE_SIGNATURE_BILAN = /(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|IONOGRAMME|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i;
-  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+demande\s*:|Date\s+de\s+Naissance\s*:|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|PR[EÉ]L[EÈ]VEMENT\s+RE[ÇC]U\b|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT|LES\s+SORINIERES)|\d+(?:-\d+)?\s+(?:r|rue|rte|route|bd|av|avenue|impasse)\b.*-\s*\d{5}|BLG\s|ARNOFR\b|CJV\b|SOR\s|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
+  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+(?:demande|ordonnance|de\s+Naissance|naissance)\b|Demande\s+par\b|Compte\s+rendu\s+complet|Copies?\s+[aà]\b|Origine\b|Nom\.{2,}|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|PR[EÉ]L[EÈ]VEMENT\s+RE[ÇC]U\b|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT|LES\s+SORINIERES)|\d+(?:-\d+)?\s+(?:r|rue|rte|route|bd|av|avenue|impasse)\b.*-\s*\d{5}|BLG\s|ARNOFR\b|CJV\b|SOR\s|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
   const RE_BOILERPLATE_LABO = /(?:alerte\s+ANSM|pic\s+IgM|pr[eé]l[eè]vement\s+de\s+contr[oô]le|clairance\s+vraie|recueil\s+des\s+urines\s+de\s+24\s*h|AUTOMATE\s+(?:ROCHE|SYSMEX|STAGO|BECKMAN|ABBOTT|SIEMENS)|Technique\s+(?:enzymatique|colorim[eé]trique|immun|par\s+potentiom)|Immunoturbidim[eé]trie|formule\s+de\s+Friedewald|femme\s+enceinte\s+doit\s+[eê]tre|SFD\s+et\s+du\s+CNGOF|Guidelines\s+ESC|niveau\s+de\s+risque\s+coronaire|tabagisme,\s+la\s+pression|Valeur\s+(?:r[eé]f[eé]rence|souhaitable|critique)|Aspect\s+du\s+s[eé]rum|Poids\s+en\s+kgs|En\s+cas\s+de\s+valeur\s+perturb[eé]e|En\s+cas\s+de\s+doute\s+ou\s+de\s+r[eé]sultat|En\s+pr[eé]sence\s+de\s+facteurs\s+de\s+risque)/i;
   const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|EXPLORATION D'UNE ANOMALIE LIPIDIQUE|BILAN LIPIDIQUE|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|MYCOLOGIE|VIROLOGIE|BIOLOGIE\s+MOL[EÉ]CULAIRE|COPROCULTURE|PARASITOLOGIE[^\n]*|EXAMEN\s+PARASITOLOGIQUE[^\n]*|SELLES|PR[EÉ]L[EÈ]VEMENT[^\n]*|PCR[^\n]*|RECHERCHE\s+DE[^\n]*|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|IMMUNO[-\s]*S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
 
@@ -1753,7 +1753,7 @@
     { key: 'lipase', label: 'Lipase', re: /^Lipase\b/i },
     { key: 'tropo', label: 'Troponine', re: /^Troponine/i },
     { key: 'ddim', label: 'D-Dimères', re: /^D-?Dim[eè]res?/i },
-    { key: 'bnp', label: 'BNP', re: /^(?:NT-?pro)?BNP\b/i },
+    { key: 'bnp', label: 'BNP', re: /^(?:NT[\s-]*PRO[\s-]*)?BNP\b/i },
     { key: 'inr', label: 'INR', re: /^INR\b/i },
     { key: 'tp', label: 'TP', re: /^(?:TP|Taux\s+de\s+prothrombine)\b/i },
     { key: 'tsh', label: 'TSH', re: /^TSH\b/i },
@@ -2087,10 +2087,10 @@
     }
     // CRP (mg/L)
     if (/^(?:crp|proteine\s+c[\s-]*reactive)\b/.test(lbl) && /mg\/l/.test(u)) return valNum > 5;
-    // Potassium (mmol/L)
-    if (/^(?:potassium|kaliemie)\b/.test(lbl) && /mmol\/l/.test(u)) return valNum < 3.5 || valNum > 5.0;
-    // Sodium (mmol/L)
-    if (/^(?:sodium|natremie)\b/.test(lbl) && /mmol\/l/.test(u)) return valNum < 135 || valNum > 145;
+    // Potassium (mmol/L ou mEq/L)
+    if (/^(?:potassium|kaliemie)\b/.test(lbl) && /(?:mmol|meq)\/l/.test(u)) return valNum < 3.5 || valNum > 5.0;
+    // Sodium (mmol/L ou mEq/L)
+    if (/^(?:sodium|natremie)\b/.test(lbl) && /(?:mmol|meq)\/l/.test(u)) return valNum < 135 || valNum > 145;
     // DFG (mL/min)
     if (/dfg|ckd[\s-]*epi|mdrd/.test(lbl) && /ml\/m/.test(u)) return valNum < 60;
     // D-Dimères (ng/mL ou µg/L)
@@ -2107,7 +2107,8 @@
 
   function testerHorsNormeBio(ligne, valeurNum, normeTxt, label = '', uniteTxt = '') {
     if (/\s\*\s*[<>]?\s*\d|\d\s*\*\s|\*\s*[<>]?\s*\d|(?:^|\s)\*(?:\s|$)/.test(ligne)) return true;
-    if (Number.isFinite(valeurNum) && normeTxt) {
+    // Ne jamais interpréter une tranche d'âge comme une norme biologique (ex. « de 50 a 75 ans », « > 75 ans »)
+    if (Number.isFinite(valeurNum) && normeTxt && !/\b(?:ans?|mois|jours?|semaines?)\b/i.test(normeTxt)) {
       const mPlage = normeTxt.match(/(\d+(?:[.,]\d+)?)\s*[àa–-]\s*(\d+(?:[.,]\d+)?)/);
       if (mPlage) {
         const lo = parseFloat(mPlage[1].replace(',', '.'));
@@ -2137,7 +2138,7 @@
     const m = lNorm.match(/^([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9'’()./\s-]{1,46}?)(?:\s*:\s*|\s+)((?:\d+(?:[.,]\d+)?%\s+)?(?:\*\s*)?[<>]?\s*\d+(?:[.,]\d+)?(?:\s*\*)?\s*(?:mL\/mn\/1[.,]73m²|mL\/min\/1[.,]73m²|\/[a-zA-Zµ][a-zA-Z0-9²³µ]*|[a-zA-Z%µ°²³]+(?:\/[a-zA-Z0-9²³µ.]+)*)?)\s*(?:\(([^()]{2,36})\))?\s*(.*)$/);
     if (!m) return null;
     const label = propre(m[1]);
-    if (!label || /^(?:(?:Le|Du|Au|Tel|Dossier|Page|Edit[eé]|Pr[eé]lev[eé]|Date|Validation|INSi?|N°|M[eé]decin|Patient|N[eé]\(e\))\b|\d)/i.test(label)) return null;
+    if (!label || /^(?:(?:Le|Du|Au|Aux|De|Des|Si|Soit|Pour|Entre|Chez|Avec|Sans|En|Et|Ou|Sur|Sous|Avant|Apr[eè]s|Inf\.?|Sup\.?|Seuil|Norme|Valeur|Risque|Zone|Adulte|Enfant|Femme|Homme|Sujet|[AÂ]ge|Grossesse|Trimestre|Tel|Dossier|Page|Edit[eé]|Pr[eé]lev[eé]|Date|Validation|INSi?|N°|M[eé]decin|Patient|N[eé]\(e\))\b|\d)/i.test(label)) return null;
     const valBrute = propre(m[2]);
     if (/^\d{1,2}\s*[/-]\s*\d{2}(?:[/-]\d{2,4})?$/.test(valBrute)) return null;
     const nums = [...valBrute.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((x) => parseFloat(x[1].replace(',', '.')));
