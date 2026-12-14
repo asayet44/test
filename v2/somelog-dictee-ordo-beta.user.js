@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.14
+// @version      0.15
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -263,6 +263,13 @@
     const mJ = t.match(/\b[MFH]\s+(\d+)\s*(j|jours?)\b/i);
     if (mJ) return parseInt(mJ[1], 10) / 365;
     return null;
+  }
+
+  function lireSexeSomelog() {
+    const t = document.body?.textContent || '';
+    const m = t.match(/\b([MFH])\s+\d+\s*(?:a|m|j)\b/i);
+    if (!m) return '';
+    return m[1].toUpperCase() === 'F' ? 'F' : 'H';
   }
 
   function lireTrancheAge() {
@@ -685,6 +692,612 @@
         protocole: 'Antibioclic · PAC atypique',
       }),
     },
+    {
+      id: 'pac-adulte-ci',
+      label: 'PAC (CI β-lact) · Pristina 1g ×3 7j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b(?:pac|pneumopathie|pneumonie)\b/i,
+      reExclude: /inhalation/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic PAC adulte CI β-lactamines (1 g ×3/j, 7j max)',
+        protocole: 'Antibioclic · PAC (CI β-lact)',
+      }),
+    },
+    {
+      id: 'pac-enfant-amox',
+      label: 'PAC enfant · Amox 90mg/kg · 5j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\b(?:pac|pneumopathie|pneumonie)\b/i,
+      reExclude: /atypique|clarithro|azithro|[eé]chec/i,
+      creerMed: (poids) => {
+        const petit = Number.isFinite(poids) && poids < 10;
+        return {
+          nom: petit ? 'Amoxicilline 250 mg/5 ml' : 'Amoxicilline 500 mg/5 ml',
+          recherche: petit ? 'amoxicilline 250' : 'amoxicilline 500',
+          cible: petit ? 'amoxicilline 250 mg/5 ml susp buv' : 'amoxicilline 500 mg/5 ml susp buv',
+          qte: '', doseMgKg: 90, doseParPrise: false, plafondMgJour: 3000,
+          frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+          texte: 'Antibioclic PAC enfant HAS 2024 (80-100 mg/kg/j en 2 prises, 5j)',
+          protocole: 'Antibioclic · PAC enfant (1ère int.)',
+        };
+      },
+    },
+    {
+      id: 'pac-enfant-atyp',
+      label: 'PAC enfant (atyp) · Clarithro 5j',
+      intention: 2,
+      specifique: true,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /(?:pac|pneumopathie|pneumonie).*(?:atypique|clarithro|azithro|[eé]chec)/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine enfant 25 mg/ml',
+        recherche: 'clarithromycine',
+        cible: 'clarithromycine 25 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 15, doseParPrise: false, plafondMgJour: 1000,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic PAC atypique enfant (15 mg/kg/j = 1 DP ×2/j, 5j)',
+        protocole: 'Antibioclic · PAC atypique enfant',
+      }),
+    },
+
+    // ==================== SINUSITE FRONTALE / ENFANT & SCARLATINE ====================
+    {
+      id: 'sinusite-frontale-adulte',
+      label: 'Sinusite frontale · Augm 1g ×3 7j',
+      intention: 1,
+      specifique: true,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /sinusite.*(?:frontale|ethmo|sph[eé]no)|(?:frontale|ethmo|sph[eé]no).*sinusite/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite frontale/ethmoïdale/sphénoïdale (1 g ×3/j, 7j)',
+        protocole: 'Antibioclic · Sinusite frontale',
+      }),
+    },
+    {
+      id: 'sinusite-enfant',
+      label: 'Sinusite enfant · Amox 80mg/kg 10j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\bsinusite\b/i,
+      reExclude: /dentaire|augmentin|cefpo/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic sinusite maxillaire enfant (80 mg/kg/j en 2-3 prises, 10j)',
+        protocole: 'Antibioclic · Sinusite enfant',
+      }),
+    },
+    {
+      id: 'scarlatine-enfant',
+      label: 'Scarlatine enfant · Amox 50mg/kg 6j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\bscarlatine\b/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 50, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 12 heures', duree: '6', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic scarlatine enfant (50 mg/kg/j en 2 prises, 6j)',
+        protocole: 'Antibioclic · Scarlatine enfant',
+      }),
+    },
+    {
+      id: 'scarlatine-adulte',
+      label: 'Scarlatine · Amox 1g ×2 · 6j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bscarlatine\b/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '6', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic scarlatine adulte (1 g ×2/j, 6j)',
+        protocole: 'Antibioclic · Scarlatine adulte',
+      }),
+    },
+
+    // ==================== BPCO / INHALATION / COQUELUCHE ====================
+    {
+      id: 'bpco-sans-fdr',
+      label: 'BPCO · Amox 1g ×3 · 5j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bbpco\b|exacerbation.*bpco/i,
+      reExclude: /fdr|s[eé]v[eè]re|augmentin|pristina/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic exacerbation BPCO sans FDR (volume + purulence ≥48h, 5j)',
+        protocole: 'Antibioclic · BPCO (1ère int.)',
+      }),
+    },
+    {
+      id: 'bpco-fdr',
+      label: 'BPCO (FDR/2e) · Augm 1g ×3 · 5j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bbpco\b|exacerbation.*bpco/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic BPCO très sévère ou FDR (1 g ×3/j, 5j)',
+        protocole: 'Antibioclic · BPCO avec FDR',
+      }),
+    },
+    {
+      id: 'bpco-ci',
+      label: 'BPCO (CI β-lact) · Pristina 4j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bbpco\b|exacerbation.*bpco/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '4', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic BPCO allergie pénicilline (1 g ×3/j, 4j)',
+        protocole: 'Antibioclic · BPCO (CI β-lact)',
+      }),
+    },
+    {
+      id: 'pneumonie-inhalation',
+      label: 'Pneumonie inhalation · Augm 5j',
+      intention: 1,
+      specifique: true,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /pneumo(?:nie|pathie).*inhalation|inhalation.*pneumo/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic pneumonie d’inhalation (1 g ×3/j, 5j si évolution favorable à 72h)',
+        protocole: 'Antibioclic · Pneumonie inhalation',
+      }),
+    },
+    {
+      id: 'coqueluche-adulte',
+      label: 'Coqueluche · Clarithro 500 ×2 · 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bcoqueluche\b/i,
+      reExclude: /azithro/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine 500 mg',
+        recherche: 'clarithromycine 500',
+        cible: 'clarithromycine 500 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic coqueluche adulte (500 mg ×2/j, 7j)',
+        protocole: 'Antibioclic · Coqueluche adulte',
+      }),
+    },
+    {
+      id: 'coqueluche-enfant',
+      label: 'Coqueluche enfant · Clarithro 7j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\bcoqueluche\b/i,
+      creerMed: () => ({
+        nom: 'Clarithromycine enfant 25 mg/ml',
+        recherche: 'clarithromycine',
+        cible: 'clarithromycine 25 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 15, doseParPrise: false, plafondMgJour: 1000,
+        frequence: 'Toutes les 12 heures', duree: '7', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic coqueluche enfant >3 mois (15 mg/kg/j = 1 DP ×2/j, 7j · hospit <3 mois)',
+        protocole: 'Antibioclic · Coqueluche enfant',
+      }),
+    },
+
+    // ==================== URINAIRE (ANTIBIOCLIC / SPILF 2026) ====================
+    {
+      id: 'cystite-homme-spilf2026',
+      label: 'Cystite homme · Fosfo J1/J3/J5',
+      intention: 1,
+      specifique: true,
+      ageOk: (a) => (a === null || a >= 15) && lireSexeSomelog() === 'H',
+      reMatch: /\bcystite\b/i,
+      reExclude: /pivm|selexid|furadant|nitro/i,
+      creerMed: () => ({
+        nom: 'Fosfomycine 3 g',
+        recherche: 'fosfomycine',
+        cible: 'fosfomycine 3 g',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Tous les 2 jours', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic SPILF 2026 cystite homme : 1 sachet à jeun à J1, J3 et J5 (DFG >10)',
+        protocole: 'Antibioclic · Cystite homme (SPILF 2026)',
+      }),
+    },
+    {
+      id: 'cystite-risque-femme',
+      label: 'Cystite à risque · Furadantine 7j',
+      intention: 1,
+      specifique: true,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /cystite.*(?:risque|compliq)|(?:risque|compliq).*cystite/i,
+      creerMed: () => ({
+        nom: 'Furadantine 50 mg (100 mg/prise)',
+        recherche: 'furadantine',
+        cible: 'furadantine 50 mg gel',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic cystite à risque probabiliste (DFG >45 · adapter à l’ATBG)',
+        protocole: 'Antibioclic · Cystite à risque',
+      }),
+    },
+    {
+      id: 'cystite-simple-femme',
+      label: 'Cystite simple · Fosfo 3g PU',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bcystite\b/i,
+      reExclude: /pivm|selexid|furadant|nitro/i,
+      creerMed: () => ({
+        nom: 'Fosfomycine 3 g',
+        recherche: 'fosfomycine',
+        cible: 'fosfomycine 3 g',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'En une seule prise', duree: '', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic cystite simple femme : 1 sachet en prise unique à jeun',
+        protocole: 'Antibioclic · Cystite simple (1ère int.)',
+      }),
+    },
+    {
+      id: 'cystite-femme-2e',
+      label: 'Cystite (2e int.) · Pivmécillinam 3j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bcystite\b/i,
+      creerMed: () => ({
+        nom: 'Selexid 200 mg (400 mg/prise)',
+        recherche: 'selexid',
+        cible: 'selexid 200 mg',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '3', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic cystite simple 2e int. (400 mg ×2/j, 3j · 7j si grossesse/risque)',
+        protocole: 'Antibioclic · Cystite (2e int.)',
+      }),
+    },
+    {
+      id: 'cystite-enfant',
+      label: 'Cystite enfant · Augm 80mg/kg 5j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\bcystite\b/i,
+      creerMed: () => ({
+        nom: 'Augmentin 100 mg/12,5 mg/ml',
+        recherche: 'augmentin',
+        cible: 'augmentin 100 mg/12,5 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic cystite enfant probabiliste (80 mg/kg/j en 3 prises = 1 DP ×3/j, 5j)',
+        protocole: 'Antibioclic · Cystite enfant',
+      }),
+    },
+    {
+      id: 'prostatite-probab',
+      label: 'Prostatite/PNA H · Ceftriaxone 1g',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bprostatite\b|py[eé]lon[eé]phrite/i,
+      reExclude: /cipro|l[eé]vo/i,
+      creerMed: () => ({
+        nom: 'Ceftriaxone 1 g IM/IV',
+        recherche: 'ceftriaxone',
+        cible: 'ceftriaxone 1 g',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Par jour', duree: '3', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic probabiliste jusqu’à antibiogramme (hospit si DFG <30)',
+        protocole: 'Antibioclic · Prostatite/PNA (1ère int.)',
+      }),
+    },
+    {
+      id: 'prostatite-2e',
+      label: 'Prostatite (2e) · Cipro 500 ×2',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bprostatite\b|py[eé]lon[eé]phrite/i,
+      creerMed: () => ({
+        nom: 'Ciprofloxacine 500 mg',
+        recherche: 'ciprofloxacine 500',
+        cible: 'ciprofloxacine 500 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '14', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic prostatite 2e int. (500 mg ×2/j, adapter à l’ATBG, 14j total)',
+        protocole: 'Antibioclic · Prostatite (2e int.)',
+      }),
+    },
+
+    // ==================== PEAU (ÉRYSIPÈLE, ABCÈS, IMPÉTIGO, MORSURE, LYME) ====================
+    {
+      id: 'erysipele-adulte',
+      label: 'Érysipèle · Amox 1g ×3 · 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b[eé]rysip[eè]le\b|dhbn/i,
+      reExclude: /pristina|clinda|morsure/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 1 g',
+        recherche: 'amoxicilline 1 g',
+        cible: 'amoxicilline 1 g cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic érysipèle adulte (50 mg/kg/j max 6 g/j en 3 prises, 7j · CI AINS)',
+        protocole: 'Antibioclic · Érysipèle (1ère int.)',
+      }),
+    },
+    {
+      id: 'erysipele-adulte-ci',
+      label: 'Érysipèle (CI β-lact) · Pristina 7j',
+      intention: 3,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\b[eé]rysip[eè]le\b|dhbn/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic érysipèle allergie pénicilline (1 g ×3/j, 7j)',
+        protocole: 'Antibioclic · Érysipèle (CI β-lact)',
+      }),
+    },
+    {
+      id: 'erysipele-enfant',
+      label: 'Érysipèle enfant · Augm 7j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\b[eé]rysip[eè]le\b|dhbn/i,
+      creerMed: () => ({
+        nom: 'Augmentin 100 mg/12,5 mg/ml',
+        recherche: 'augmentin',
+        cible: 'augmentin 100 mg/12,5 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic érysipèle enfant (1 dose-poids ×3/j max 3 g/j, 7j)',
+        protocole: 'Antibioclic · Érysipèle enfant',
+      }),
+    },
+    {
+      id: 'abces-furoncle',
+      label: 'Abcès/Furoncle · Pristina 1g ×3 5j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\babc[eè]s\s*cutan|\bfuroncle\b|\bpanaris\b/i,
+      creerMed: () => ({
+        nom: 'Pristinamycine 500 mg (1 g/prise)',
+        recherche: 'pyostacine',
+        cible: 'pyostacine 500 mg cp',
+        qte: '2', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic abcès (+ drainage) / furoncle compliqué 5j (panaris : 7j)',
+        protocole: 'Antibioclic · Abcès/Furoncle',
+      }),
+    },
+    {
+      id: 'impetigo-localise',
+      label: 'Impétigo localisé · Mupirocine 5j',
+      intention: 1,
+      ageOk: () => true,
+      reMatch: /\bimp[eé]tigo\b/i,
+      reExclude: /grave|[eé]tendu/i,
+      creerMed: () => ({
+        nom: 'Mupirocine 2 % pommade',
+        recherche: 'mupirocine',
+        cible: 'mupirocine 2 %',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic impétigo localisé (×2 à 3/j pendant 5j + toilette eau/savon)',
+        protocole: 'Antibioclic · Impétigo localisé',
+      }),
+    },
+    {
+      id: 'morsure-adulte',
+      label: 'Morsure · Augm 1g ×3 · 5j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bmorsure\b/i,
+      reExclude: /doxy/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic morsure de mammifère (1 g ×3/j, 5j · vérifier VAT)',
+        protocole: 'Antibioclic · Morsure adulte',
+      }),
+    },
+    {
+      id: 'morsure-adulte-allergie',
+      label: 'Morsure (allergie) · Doxy 100 ×2 5j',
+      intention: 2,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bmorsure\b/i,
+      creerMed: () => ({
+        nom: 'Doxycycline 100 mg',
+        recherche: 'doxycycline',
+        cible: 'doxycycline 100 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '5', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic morsure allergie pénicillines (100 mg ×2/j, 5j)',
+        protocole: 'Antibioclic · Morsure (allergie)',
+      }),
+    },
+    {
+      id: 'morsure-enfant',
+      label: 'Morsure enfant · Augm 5j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\bmorsure\b/i,
+      creerMed: () => ({
+        nom: 'Augmentin 100 mg/12,5 mg/ml',
+        recherche: 'augmentin',
+        cible: 'augmentin 100 mg/12,5 mg/ml enfant susp buv',
+        qte: '1', doseMgKg: 80, doseParPrise: false, plafondMgJour: 3000,
+        frequence: 'Toutes les 8 heures', duree: '5', uniteDuree: 'Jour', unite: 'dose-poids',
+        texte: 'Antibioclic morsure enfant (1 dose-poids ×3/j, 5j · vérifier VAT)',
+        protocole: 'Antibioclic · Morsure enfant',
+      }),
+    },
+    {
+      id: 'lyme-adulte',
+      label: 'Lyme (EM) · Doxy 100 ×2 · 10j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\blyme\b|[eé]ryth[eè]me\s*migrant/i,
+      reExclude: /amox/i,
+      creerMed: () => ({
+        nom: 'Doxycycline 100 mg',
+        recherche: 'doxycycline',
+        cible: 'doxycycline 100 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '10', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic Lyme érythème migrant HAS 2025 (100 mg ×2/j, 10j)',
+        protocole: 'Antibioclic · Lyme EM (HAS 2025)',
+      }),
+    },
+    {
+      id: 'lyme-enfant',
+      label: 'Lyme enfant · Amox 50mg/kg · 14j',
+      intention: 1,
+      ageOk: (a) => a !== null && a < 15,
+      reMatch: /\blyme\b|[eé]ryth[eè]me\s*migrant/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline 500 mg/5 ml',
+        recherche: 'amoxicilline 500',
+        cible: 'amoxicilline 500 mg/5 ml susp buv',
+        qte: '', doseMgKg: 50, doseParPrise: false, plafondMgJour: 4000,
+        frequence: 'Toutes les 8 heures', duree: '14', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic Lyme enfant <20 kg (50 mg/kg/j en 3 prises, 14j · si >20 kg : Doxy 4 mg/kg/j 10j)',
+        protocole: 'Antibioclic · Lyme enfant',
+      }),
+    },
+
+    // ==================== DIGESTIF & GÉNITAL / IST ====================
+    {
+      id: 'diverticulite-adulte',
+      label: 'Diverticulite · Augm 1g ×3 · 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bdiverticulite\b/i,
+      creerMed: () => ({
+        nom: 'Amoxicilline-acide clavulanique 1 g/125 mg',
+        recherche: 'augmentin',
+        cible: 'amoxicilline acide clavulanique 1 g 125 mg',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 8 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic diverticulite si échec symptomatique / terrain à risque (1 g ×3/j, 7j)',
+        protocole: 'Antibioclic · Diverticulite',
+      }),
+    },
+    {
+      id: 'diarrhee-dysent-adulte',
+      label: 'Diarrhée dysent./Campy · Azithro 1g PU',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /diarrh[eé]e.*(?:dysent|bact|infect)|campylobacter/i,
+      creerMed: () => ({
+        nom: 'Azithromycine 250 mg (1 g prise unique)',
+        recherche: 'azithromycine',
+        cible: 'azithromycine 250 mg cp',
+        qte: '4', doseMgKg: null, doseParPrise: false,
+        frequence: 'En une seule prise', duree: '', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic syndrome dysentérique / Campylobacter adulte (1 g PU · CI lopéramide)',
+        protocole: 'Antibioclic · Diarrhée dysentérique',
+      }),
+    },
+    {
+      id: 'uretrite-cervicite',
+      label: 'Urétrite/Cervicite · Doxy 100 ×2 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bur[eé]trite\b|\bcervicite\b/i,
+      creerMed: () => ({
+        nom: 'Doxycycline 100 mg',
+        recherche: 'doxycycline',
+        cible: 'doxycycline 100 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic anti-Chlamydia 7j (+ Ceftriaxone 1 g IM DU anti-gonocoque si probabiliste)',
+        protocole: 'Antibioclic · Urétrite/Cervicite',
+      }),
+    },
+    {
+      id: 'vaginose',
+      label: 'Vaginose · Métronidazole 2g PU',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bvaginose\b/i,
+      creerMed: () => ({
+        nom: 'Métronidazole 500 mg (2 g prise unique)',
+        recherche: 'metronidazole',
+        cible: 'metronidazole 500 mg cp',
+        qte: '4', doseMgKg: null, doseParPrise: false,
+        frequence: 'En une seule prise', duree: '', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic vaginose bactérienne (4 cp = 2 g en prise unique · éviter alcool)',
+        protocole: 'Antibioclic · Vaginose',
+      }),
+    },
+    {
+      id: 'candidose-vaginale',
+      label: 'Candidose · Éconazole LP 150 PU',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\bcandidose\b|\bmycose\s*vagin/i,
+      creerMed: () => ({
+        nom: 'Éconazole LP 150 mg ovule',
+        recherche: 'econazole 150',
+        cible: 'econazole 150 mg ovule',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'En une seule prise', duree: '', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic candidose vaginale : 1 ovule le soir au coucher (+ crème si vulvite)',
+        protocole: 'Antibioclic · Candidose vaginale',
+      }),
+    },
+    {
+      id: 'trichomonase',
+      label: 'Trichomonase · Métronidazole 500 ×2 7j',
+      intention: 1,
+      ageOk: (a) => a === null || a >= 15,
+      reMatch: /\btrichomon/i,
+      creerMed: () => ({
+        nom: 'Métronidazole 500 mg',
+        recherche: 'metronidazole',
+        cible: 'metronidazole 500 mg cp',
+        qte: '1', doseMgKg: null, doseParPrise: false,
+        frequence: 'Toutes les 12 heures', duree: '7', uniteDuree: 'Jour', unite: '',
+        texte: 'Antibioclic trichomonase (500 mg ×2/j, 7j · traiter partenaire · éviter alcool)',
+        protocole: 'Antibioclic · Trichomonase',
+      }),
+    },
   ];
 
   function protocolesPourAge(ageAns) {
@@ -707,14 +1320,16 @@
     // 2. Détermine l'intention demandée : 1ère intention PAR DÉFAUT, 2e intention UNIQUEMENT si explicitement précisée
     const veutCI = RE_CI_BETA.test(plein) || /\b(?:pristinam|pyostac)/i.test(texteLigne || '');
     const veut2e = RE_2E_INT.test(plein)
-      || /\b(?:dentaire|comorb|grippe|[eé]chec)\b/i.test(texteLigne || '')
-      || /\b(?:c[eé]furox|zinnat|cefpo|orelox|augmentin|clav|clarithro)\b/i.test(texteLigne || '');
-    const intentionCible = veutCI ? 3 : veut2e ? 2 : 1;
+      || /\b(?:dentaire|comorb|grippe|[eé]chec|fdr|s[eé]v[eè]re)\b/i.test(texteLigne || '')
+      || /\b(?:c[eé]furox|zinnat|cefpo|orelox|augmentin|clav|clarithro|doxy|selexid|pivm|cipro)\b/i.test(texteLigne || '');
+    const ordres = veutCI ? [3, 2] : veut2e ? [2] : [1];
 
-    for (const p of candidats) {
-      if (p.specifique || p.intention !== intentionCible) continue;
-      if (p.reMatch.test(plein) && (!p.reExclude || !p.reExclude.test(plein))) {
-        return p.creerMed(lirePoidsSomelog());
+    for (const intent of ordres) {
+      for (const p of candidats) {
+        if (p.specifique || p.intention !== intent) continue;
+        if (p.reMatch.test(plein) && (!p.reExclude || !p.reExclude.test(plein))) {
+          return p.creerMed(lirePoidsSomelog());
+        }
       }
     }
     return null;
@@ -801,6 +1416,18 @@
     { re: /fosfomycine|monuril/i, recherche: 'fosfomycine', cible: 'fosfomycine 3 g' },
     { re: /pivm[eé]cillinam|selexid/i, recherche: 'selexid', cible: 'selexid 200 mg' },
     { re: /furadantine|nitrofuranto/i, recherche: 'furadantine', cible: 'furadantine 50 mg gel' },
+    { re: /doxycycline/i, recherche: 'doxycycline', cible: 'doxycycline 100 mg cp' },
+    { re: /azithromycine|zithromax/i, recherche: 'azithromycine', cible: 'azithromycine 250 mg cp' },
+    { re: /clindamycine|dalacine/i, recherche: 'clindamycine', cible: 'clindamycine 300 mg' },
+    { re: /mupirocine|mupiderm/i, recherche: 'mupirocine', cible: 'mupirocine 2 %' },
+    { re: /m[eé]tronidazole|flagyl/i, recherche: 'metronidazole', cible: 'metronidazole 500 mg cp' },
+    { re: /cotrimoxazole|bactrim/i, recherche: 'bactrim', cible: 'bactrim forte' },
+    { re: /l[eé]vofloxacine|tavanic/i, recherche: 'levofloxacine 500', cible: 'levofloxacine 500 mg cp' },
+    { re: /ciprofloxacine|ciflox/i, recherche: 'ciprofloxacine 500', cible: 'ciprofloxacine 500 mg cp' },
+    { re: /ceftriaxone|roc[eé]phine/i, recherche: 'ceftriaxone', cible: 'ceftriaxone 1 g' },
+    { re: /c[eé]fixime|oroken/i, recherche: 'cefixime', cible: 'cefixime 200 mg cp' },
+    { re: /c[eé]falexine|k[eé]foral/i, recherche: 'cefalexine', cible: 'cefalexine 500 mg' },
+    { re: /[eé]conazole|gyno-?pevaryl/i, recherche: 'econazole 150', cible: 'econazole 150 mg ovule' },
     { re: /prednisolone\s*20|solupred\s*20/i, recherche: 'prednisolone 20', cible: 'prednisolone 20 mg' },
     { re: /prednisolone\s*5|solupred\s*5/i, recherche: 'prednisolone 5', cible: 'prednisolone 5 mg' },
     { re: /phloroglucinol|spasfon/i, recherche: 'phloroglucinol', cible: 'phloroglucinol 80 mg' },
