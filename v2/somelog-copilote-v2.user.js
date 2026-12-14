@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.57
+// @version      2.58
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.57';
+  const VERSION_COPILOTE = '2.58';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -2379,10 +2379,12 @@
     }
 
     let ecbu = null;
+    const rePolymicrob = /\b(?:culture\s*(?:de\s*type\s*)?polymicrobienne|polymicrobienne|pluri[\s-]*microbienne|flore\s+(?:polymorphe|polymicrobienne|plurimicrobienne|mixte|vari[eé]e|de\s+contamination)|contamination(?:\s+probabl\w+)?|plusieurs\s+(?:esp[eè]ces|germes|types\s+de\s+colonies)|[≥>=]+\s*3\s*(?:esp[eè]ces|types|germes))\b/i;
+    const reSterile = /\b(?:culture\s*:?\s*(?:st[eé]rile|n[eé]gative|absence\s+de\s+germe|nulle)|absence\s+de\s+(?:germe|bact[eé]rie|d[eé]veloppement\s+bact[eé]rien|culture)|pr[eé]l[eè]vement\s+st[eé]rile|urines?\s+st[eé]riles?)\b/i;
     if (estEcbu) {
       const leuco = (texte.match(/Leucocytes[^\n]{0,45}/i) || [''])[0];
       const hemat = (texte.match(/H[eé]maties[^\n]{0,45}/i) || [''])[0];
-      const germes = lignes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Culture\s*:?\s*st[eé]rile|Absence de germe|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 4);
+      const germes = lignes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Acinetobacter|Providencia|Aerococcus|Gardnerella|Raoultella|Hafnia|Culture\s*:?\s*st[eé]rile|Absence de germe|polymicrobienne|pluri[\s-]*microbienne|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 4);
       const atbS = [];
       const atbR = [];
       const atbI = [];
@@ -2405,12 +2407,14 @@
         }
       }
       const aAntibiogramme = /\bANTIBIOGRAMME\b/i.test(texte) || (atbS.length + atbR.length + atbI.length >= 2);
-      const sterile = /\bCulture\s*:?\s*St[eé]rile\b|\bAbsence\s+de\s+germe\b/i.test(texte) && !aAntibiogramme;
+      const polymicrobienne = rePolymicrob.test(texte) && !aAntibiogramme;
+      const sterile = reSterile.test(texte) && !aAntibiogramme && !polymicrobienne;
       ecbu = {
         leuco: nettoyerApicrypt(leuco),
         hemat: nettoyerApicrypt(hemat),
         germes,
         sterile,
+        polymicrobienne,
         aAntibiogramme,
         atbS: atbS.slice(0, 15),
         atbR: atbR.slice(0, 15),
@@ -2422,14 +2426,17 @@
     let microbio = null;
     const estMicrobio = estEcbu || /\b(?:COPROCULTURE|PARASITOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|VIROLOGIE|MYCOLOGIE|CULTURE|GERME|SALMONELL|SHIGELL|CAMPYLOBACTER|YERSINIA|ROTAVIRUS|AD[EÉ]NOVIRUS|NOROVIRUS|CLOSTRIDI|PARASITE|PCR\b|PR[EÉ]L[EÈ]VEMENT)/i.test(texte);
     if (estMicrobio) {
-      const reNeg = /\b(?:absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|non\s+d[eé]tect[eé]e?|ind[eé]tectable|culture\s*:?\s*st[eé]rile|st[eé]rile|pas\s+de\s+germe|flore\s+(?:commensale|normale|habituelle|saprophyte|polymorphe))\b/i;
+      const reNeg = /\b(?:absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|non\s+d[eé]tect[eé]e?|ind[eé]tectable|culture\s*:?\s*st[eé]rile|st[eé]rile|pas\s+de\s+germe|flore\s+(?:commensale|normale|habituelle|saprophyte))\b/i;
       const reBoiler = /\b(?:m[eé]thode|technique|milieu|g[eé]lose|automate|spectrom[eé]trie|maldi|cofrac|accr[eé]dit|interpr[eé]tation|recommandation|commentaire|si\s+positif|en\s+cas\s+de|permettant|sensibilit[eé]|sp[eé]cificit[eé]|seuil|contr[oô]le|recueil|conservation|transport)\b/i;
-      const rePatho = /\b(Salmonella(?:\s+spp\.?)?|Shigella(?:\s+spp\.?)?|Campylobacter(?:\s+[a-z]+)?|Yersinia(?:\s+[a-z]+)?|Clostridi(?:oides|um)\s+difficile|Escherichia\s+coli|E\.\s*coli|Klebsiella(?:\s+[a-z]+)?|Proteus(?:\s+[a-z]+)?|Enterococcus(?:\s+[a-z]+)?|Enterobacter(?:\s+[a-z]+)?|Pseudomonas(?:\s+[a-z]+)?|Staphylococcus(?:\s+[a-z]+)?|Streptococcus(?:\s+[a-z]+)?|Candida(?:\s+[a-z]+)?|Citrobacter(?:\s+[a-z]+)?|Morganella(?:\s+[a-z]+)?|Serratia(?:\s+[a-z]+)?|Giardia(?:\s+[a-z]+)?|Cryptosporidium|Entamoeba|Blastocystis|Rotavirus|Norovirus|Ad[eé]novirus|Astrovirus|Sapovirus|SARS-CoV-2|Grippe\s*[AB]?|Influenza|VRS|Chlamydia|Neisseria|Mycoplasma|Bordetella|Helicobacter\s+pylori)\b/i;
+      const esp = '(?:\\s+(?!absent\\w*|n[eé]gatif\\w*|positif\\w*|non|de|du|des|et|ou|en|sur|avec|sans|chez|dans|par|pour|au|aux|le|la|les|ufc)[a-z][a-z-]{2,})?';
+      const rePatho = new RegExp(`\\b(Salmonella(?:\\s+spp\\.?)?|Shigella(?:\\s+spp\\.?)?|Campylobacter${esp}|Yersinia${esp}|Clostridi(?:oides|um)\\s+difficile|Escherichia\\s+coli|E\\.\\s*coli|Klebsiella${esp}|Proteus${esp}|Enterococcus${esp}|Enterobacter${esp}|Pseudomonas${esp}|Staphylococcus${esp}|Streptococcus${esp}|Candida${esp}|Citrobacter${esp}|Morganella${esp}|Serratia${esp}|Acinetobacter${esp}|Providencia${esp}|Aerococcus${esp}|Corynebacterium\\s+urealyticum|Gardnerella${esp}|Actinotignum${esp}|Raoultella${esp}|Hafnia${esp}|Stenotrophomonas${esp}|Pantoea${esp}|Kluyvera${esp}|Giardia${esp}|Cryptosporidium|Entamoeba|Blastocystis|Rotavirus|Norovirus|Ad[eé]novirus|Astrovirus|Sapovirus|SARS-CoV-2|Grippe\\s*[AB]?|Influenza|VRS|Chlamydia|Neisseria|Mycoplasma|Bordetella|Helicobacter\\s+pylori)\\b`, 'i');
       const reCellules = /\b(?:leucocytes?|h[eé]maties?|cellules?\s+[eé]pith|mucus|cristaux|fibres|amidon|flore)\b/i;
       let nbNeg = 0;
+      let estPolymicrobienne = Boolean(ecbu?.polymicrobienne);
       const germesPos = [];
       for (const l of lignesPropres) {
         if (reBoiler.test(l) || l.length > 140) continue;
+        if (rePolymicrob.test(l)) { estPolymicrobienne = true; continue; }
         if (reNeg.test(l)) { nbNeg++; continue; }
         const estIntitule = /^(?:recherche|culture|d[eé]pistage|examen)\b/i.test(l);
         const estMarqueurPos = /\b(?:positif|positive|d[eé]tect[eé]e?|pr[eé]sence\s+d[e'’])\b|>=?\s*10|UFC/i.test(l);
@@ -2442,13 +2449,17 @@
           if (!germesPos.some((x) => simple(x) === simple(cleanPos))) germesPos.push(cleanPos);
         }
       }
-      if (germesPos.length > 0 || nbNeg > 0) {
-        const sterile = /\bCulture\s*:?\s*St[eé]rile\b/i.test(texte) && germesPos.length === 0;
+      const hasAtb = Boolean(ecbu?.aAntibiogramme);
+      const polymicrobFinal = estPolymicrobienne && !hasAtb;
+      const positifFinal = !polymicrobFinal && (germesPos.length > 0 || hasAtb);
+      if (positifFinal || polymicrobFinal || nbNeg > 0 || ecbu?.sterile) {
+        const sterile = (reSterile.test(texte) || Boolean(ecbu?.sterile)) && !positifFinal && !polymicrobFinal;
         microbio = {
-          positif: germesPos.length > 0,
+          positif: positifFinal,
+          polymicrobienne: polymicrobFinal,
           sterile,
           germes: germesPos.slice(0, 6),
-          aAntibiogramme: Boolean(ecbu?.aAntibiogramme),
+          aAntibiogramme: hasAtb,
           atbR: ecbu?.atbR || [],
         };
       }
@@ -2471,7 +2482,7 @@
       sections,
       ecbu,
       microbio,
-      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${marqueursUrgence.map((u) => u.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}|${microbio ? (microbio.positif ? microbio.germes.join(',') : 'NEG') : ''}`,
+      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${marqueursUrgence.map((u) => u.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}|${microbio ? (microbio.positif ? microbio.germes.join(',') : (microbio.polymicrobienne ? 'POLY' : (microbio.sterile ? 'STERILE' : 'NEG'))) : ''}`,
     };
   }
 
@@ -2660,32 +2671,43 @@
       }
       if (b.microbio) {
         const resM = document.createElement('div');
+        const grand = Boolean(b.estEcbu);
         if (b.microbio.positif) {
           const hasAtb = b.microbio.aAntibiogramme;
           const resList = b.microbio.atbR || [];
           const aucuneRes = hasAtb && resList.length === 0;
           resM.style.cssText = aucuneRes
-            ? 'padding:7px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:700;font-size:12.5px;line-height:1.45'
-            : 'padding:7px 10px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;font-weight:700;font-size:12.5px;line-height:1.45';
+            ? `padding:${grand ? '10px 12px' : '7px 10px'};background:#f0fdf4;color:#15803d;border-left:${grand ? '5px' : '4px'} solid #16a34a;font-weight:800;line-height:1.35`
+            : `padding:${grand ? '10px 12px' : '7px 10px'};background:#fef2f2;color:#b91c1c;border-left:${grand ? '5px' : '4px'} solid #dc2626;font-weight:800;line-height:1.35`;
           const l1 = document.createElement('div');
-          l1.textContent = `${hasAtb ? 'Bactérie' : 'GERME POSITIF'} : ${b.microbio.germes.join(' · ')}`;
+          l1.style.cssText = grand ? 'font-size:16px;font-weight:900;letter-spacing:.2px' : 'font-size:12.5px;font-weight:800';
+          const nomGermes = b.microbio.germes.length ? b.microbio.germes.join(' · ') : 'GERME POSITIF';
+          l1.textContent = grand ? nomGermes : `${hasAtb ? 'Bactérie' : 'GERME POSITIF'} : ${nomGermes}`;
           resM.append(l1);
           if (hasAtb) {
             const l2 = document.createElement('div');
-            l2.style.marginTop = '2px';
+            l2.style.cssText = `margin-top:3px;font-size:${grand ? '12.5px' : '12px'};font-weight:800`;
             if (resList.length === 0) {
               l2.textContent = 'AUCUNE RÉSISTANCE';
-              l2.style.fontWeight = '800';
+              l2.style.color = '#15803d';
             } else {
               l2.textContent = `RÉSISTANCES (R) : ${resList.join(', ')}`;
               l2.style.color = '#b91c1c';
-              l2.style.fontWeight = '800';
             }
             resM.append(l2);
           }
+        } else if (b.microbio.polymicrobienne) {
+          resM.style.cssText = `padding:${grand ? '10px 12px' : '7px 10px'};background:#fffbeb;color:#b45309;border-left:${grand ? '5px' : '4px'} solid #d97706;line-height:1.35`;
+          const l1 = document.createElement('div');
+          l1.style.cssText = grand ? 'font-size:16px;font-weight:900;letter-spacing:.2px' : 'font-size:13px;font-weight:800';
+          l1.textContent = 'CULTURE POLYMICROBIENNE';
+          const l2 = document.createElement('div');
+          l2.style.cssText = 'margin-top:2px;font-size:11.5px;font-weight:600;color:#92400e';
+          l2.textContent = 'Contamination probable — à contrôler si symptomatique';
+          resM.append(l1, l2);
         } else {
-          resM.style.cssText = 'padding:7px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:800;font-size:12.5px;line-height:1.4';
-          resM.textContent = b.microbio.sterile ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
+          resM.style.cssText = `padding:${grand ? '10px 12px' : '7px 10px'};background:#f0fdf4;color:#15803d;border-left:${grand ? '5px' : '4px'} solid #16a34a;font-size:${grand ? '16px' : '12.5px'};font-weight:900;letter-spacing:.2px;line-height:1.35`;
+          resM.textContent = (b.microbio.sterile || b.estEcbu) ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
         }
         secEss.append(resM);
       }
@@ -2700,6 +2722,8 @@
       body.style.cssText = 'padding:6px 8px;font-size:12px;display:flex;flex-direction:column;gap:3px';
       if (b.ecbu.sterile) {
         body.append(Object.assign(document.createElement('div'), { textContent: 'CULTURE : Stérile', style: 'color:#15803d;font-weight:800' }));
+      } else if (b.ecbu.polymicrobienne) {
+        body.append(Object.assign(document.createElement('div'), { textContent: 'CULTURE : Polymicrobienne', style: 'color:#b45309;font-weight:800' }));
       }
       for (const line of [b.ecbu.leuco, b.ecbu.hemat, ...b.ecbu.germes].filter(Boolean)) {
         if (b.ecbu.sterile && /culture\s*:?\s*st[eé]rile/i.test(line)) continue;
@@ -3001,7 +3025,7 @@
   function estBioStrictementNormale(b) {
     if (!b || b.pdfSeul || b.estImagerie) return false;
     if (b.anomaliesMajeures?.length > 0) return false;
-    if (b.microbio) return !b.microbio.positif;
+    if (b.microbio) return !b.microbio.positif && !b.microbio.polymicrobienne;
     if (b.estEcbu) return false;
     return b.nbMesures >= 2;
   }
@@ -3685,9 +3709,11 @@
       } else {
         autoRegulEtat.statut = bilan?.estImagerie
           ? 'Imagerie ouverte'
-          : (bilan?.anomaliesMajeures?.length || bilan?.microbio?.positif)
-            ? 'Anomalie détectée'
-            : 'Bilan ouvert';
+          : bilan?.microbio?.polymicrobienne
+            ? 'ECBU polymicrobien'
+            : (bilan?.anomaliesMajeures?.length || bilan?.microbio?.positif)
+              ? 'Anomalie détectée'
+              : 'Bilan ouvert';
         majBarreAutoRegul();
       }
     } finally {
@@ -4414,24 +4440,35 @@
         }
       }
 
-      // 3c. Microbiologie / ECBU (Culture stérile / Absence de germe / Bactérie + résistances uniquement)
+      // 3c. Microbiologie / ECBU (Culture stérile / Culture polymicrobienne / Bactérie + résistances)
       if (b.microbio) {
         const boxM = document.createElement('div');
+        const grand = Boolean(b.estEcbu);
         if (b.microbio.positif) {
           const hasAtb = b.microbio.aAntibiogramme;
           const resList = b.microbio.atbR || [];
           const aucuneRes = hasAtb && resList.length === 0;
           boxM.style.cssText = aucuneRes
-            ? 'padding:5px 8px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:700;line-height:1.35'
-            : 'padding:5px 8px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;border-radius:6px;font-size:11.5px;font-weight:700;line-height:1.35';
-          boxM.textContent = hasAtb
-            ? `${b.microbio.germes.join(' · ')} — ${resList.length ? 'R : ' + resList.join(', ') : 'AUCUNE RÉSISTANCE'}`
-            : `GERME POSITIF : ${b.microbio.germes.join(' · ')}`;
+            ? `padding:${grand ? '7px 9px' : '5px 8px'};background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;line-height:1.35`
+            : `padding:${grand ? '7px 9px' : '5px 8px'};background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;border-radius:6px;line-height:1.35`;
+          const l1 = document.createElement('div');
+          l1.style.cssText = grand ? 'font-size:13.5px;font-weight:900' : 'font-size:11.5px;font-weight:800';
+          const nomG = b.microbio.germes.length ? b.microbio.germes.join(' · ') : 'GERME POSITIF';
+          l1.textContent = grand ? nomG : `GERME POSITIF : ${nomG}`;
+          boxM.append(l1);
+          if (hasAtb) {
+            const l2 = document.createElement('div');
+            l2.style.cssText = 'margin-top:2px;font-size:11.5px;font-weight:800';
+            l2.textContent = resList.length ? `R : ${resList.join(', ')}` : 'AUCUNE RÉSISTANCE';
+            boxM.append(l2);
+          }
+        } else if (b.microbio.polymicrobienne) {
+          boxM.style.cssText = `padding:${grand ? '7px 9px' : '5px 8px'};background:#fffbeb;color:#b45309;border-left:4px solid #d97706;border-radius:6px;font-size:${grand ? '13.5px' : '11.5px'};font-weight:900;line-height:1.35`;
+          boxM.textContent = 'CULTURE POLYMICROBIENNE';
         } else {
-          boxM.style.cssText = 'padding:5px 8px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:800';
-          boxM.textContent = b.microbio.sterile ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
+          boxM.style.cssText = `padding:${grand ? '7px 9px' : '5px 8px'};background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:${grand ? '13.5px' : '11.5px'};font-weight:900`;
+          boxM.textContent = (b.microbio.sterile || b.estEcbu) ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
         }
-        boxM.append(document.createTextNode(''));
         cardBio.append(boxM);
       }
 
