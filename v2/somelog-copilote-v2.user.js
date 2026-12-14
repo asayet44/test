@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.55
+// @version      2.56
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.55';
+  const VERSION_COPILOTE = '2.56';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -3719,8 +3719,8 @@
         majBarreAutoRegul();
         return;
       }
-      // Le plus récent est en bas de la section Résultats
-      const cible = eligibles[eligibles.length - 1];
+      // Prend le premier bilan éligible en haut de la section Résultats
+      const cible = eligibles[0];
       const cleAct = `fileR:${cible.dossierId || simple(cible.nom)}`;
       if (autoRegulEtat.actionPrevue === cleAct) return;
       annulerActionAutoRegul();
@@ -3732,11 +3732,11 @@
         autoRegulEtat.actionPrevue = '';
         if (!autoRegulEtat.actif || document.hidden || serveurOccupe() || !estSurFileR()) return;
         const frais = lignesResultatsFileR().filter((x) => !estFicheIgnoreeAutoRegul(x.nom, x.dossierId));
-        const dernier = frais[frais.length - 1];
-        if (!dernier) return;
-        const fleche = trouverFlechePriseLigne(dernier.el);
+        const premier = frais[0];
+        if (!premier) return;
+        const fleche = trouverFlechePriseLigne(premier.el);
         if (!fleche) return;
-        regulEtat.dernierNomFile = dernier.nom;
+        regulEtat.dernierNomFile = premier.nom;
         regulEtat.forceManuel = false;
         fixerModeRegul(true, false);
         fleche.click();
