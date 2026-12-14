@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.51
+// @version      2.52
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.51';
+  const VERSION_COPILOTE = '2.52';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -3108,12 +3108,10 @@
 
   async function remettreEnAttenteRegul(tag, motif) {
     const infos = lireInfosRegulFiche();
-    const motifFinal = motif || tag || lireCfg().motifDefautAttente;
-    if (infos.nom) {
-      sauverTagRegul(infos.nom, tag, motifFinal);
-      marquerFicheIgnoreeAutoRegul(infos.nom);
-    }
     const dossierId = dossierActifIdRegul();
+    const motifFinal = motif || tag || lireCfg().motifDefautAttente;
+    if (infos.nom) sauverTagRegul(infos.nom, tag, motifFinal);
+    if (infos.nom || dossierId) marquerFicheIgnoreeAutoRegul(infos.nom, dossierId);
     regulEtat.statut = `Remise en attente (${tag})…`;
     majUI(true);
 
@@ -3158,22 +3156,45 @@
     majUI(true);
   }
 
+  function extraireDossierIdRow(el) {
+    if (!el) return '';
+    const tdId = el.querySelector('td[id^="tdCT_"]');
+    if (tdId) return tdId.id.replace('tdCT_', '');
+    const tdAttr = el.querySelector('[onclick*="AttribCT"]');
+    const m = (tdAttr?.getAttribute('onclick') || '').match(/AttribCT\(\s*['"][^'"]*['"]\s*,\s*['"](\d+)['"]/);
+    return m ? m[1] : '';
+  }
+
   function lignesFileR() {
+    const scope = document.getElementById('divMilieu') || document;
+    // Sélecteur exact Somelog de toutes les lignes de la File R (Régulations + Rappels conseils + Résultats)
+    const tablesExact = [...scope.querySelectorAll('table.caseAppel')].filter((el) => !estCopilote(el) && estVisibleEl(el));
+    if (tablesExact.length) {
+      return tablesExact.map((el) => {
+        const nom = propre(el.querySelector('.cssBandeauVCTPatient')?.textContent || '');
+        const dossierId = extraireDossierIdRow(el);
+        const texte = propre(el.innerText || el.textContent);
+        const tagObj = lireTagRegul(nom);
+        return { el, dossierId, nom, texte, tag: tagObj?.tag || '' };
+      });
+    }
+    // Repli générique
     const res = [];
     const vus = new Set();
-    for (const el of document.querySelectorAll('tr, div, table')) {
+    for (const el of scope.querySelectorAll('tr, div, table')) {
       if (estCopilote(el) || !estVisibleEl(el)) continue;
-      const t = propre(el.textContent);
+      const t = propre(el.innerText || el.textContent);
       if (t.length < 18 || t.length > 220) continue;
       if (!/\b\d{2}:\d{2}\b/.test(t) || !/\b[MFH]\s+\d+\s*(?:a|m|j)\b/i.test(t)) continue;
       if ((t.match(/\b\d{2}:\d{2}\b/g) || []).length > 1) continue;
-      if ([...el.children].some((c) => /\b\d{2}:\d{2}\b/.test(propre(c.textContent)) && /\b[MFH]\s+\d+\s*(?:a|m|j)\b/i.test(propre(c.textContent)))) continue;
+      if ([...el.children].some((c) => /\b\d{2}:\d{2}\b/.test(propre(c.innerText || c.textContent)) && /\b[MFH]\s+\d+\s*(?:a|m|j)\b/i.test(propre(c.innerText || c.textContent)))) continue;
       if (vus.has(el)) continue;
       vus.add(el);
       const lignesTxt = (el.innerText || '').split('\n').map(propre).filter(Boolean);
       const nom = lignesTxt.find((l) => !/^\d{2}:\d{2}$/.test(l) && !/^[MFH]\s+\d+/.test(l)) || lignesTxt[0] || '';
+      const dossierId = extraireDossierIdRow(el);
       const tagObj = lireTagRegul(nom);
-      res.push({ el, nom, texte: t, tag: tagObj?.tag || '' });
+      res.push({ el, dossierId, nom, texte: t, tag: tagObj?.tag || '' });
     }
     return res;
   }
@@ -3190,13 +3211,14 @@
       else if (item.tag === 'À rappeler') nbRappel++;
       if (!item.tag) nbNonVus++;
 
+      const cibleBadge = item.el.querySelector('.cssBandeauVCTPatient') || item.el;
       let badge = item.el.querySelector('.cp-reg-tag');
       if (item.tag) {
         if (!badge) {
           badge = document.createElement('span');
           badge.className = 'cp-reg-tag';
           badge.style.cssText = 'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;vertical-align:middle';
-          item.el.append(badge);
+          cibleBadge.append(badge);
         }
         badge.textContent = item.tag;
         badge.style.background = item.tag === 'ECBU' ? '#dbeafe' : item.tag === 'À rappeler' ? '#fef3c7' : '#e2e8f0';
@@ -3269,24 +3291,35 @@
       return Array.isArray(arr) ? arr : [];
     } catch { return []; }
   }
-  function marquerFicheIgnoreeAutoRegul(nom) {
+  function marquerFicheIgnoreeAutoRegul(nom, dossierId = '') {
     const k = simple(nom);
-    if (!k) return;
+    const id = String(dossierId || '').trim();
+    if (!k && !id) return;
     const arr = lireIgnoresAutoRegul();
-    if (!arr.some((x) => x.key === k)) {
-      arr.push({ key: k, nom: propre(nom), t: Date.now() });
-      try { sessionStorage.setItem(CLE_AUTO_REGUL_IGNORES, JSON.stringify(arr)); } catch { /* rien */ }
+    const exist = arr.find((x) => (id && x.id === id) || (k && x.key === k));
+    if (exist) {
+      if (id && !exist.id) exist.id = id;
+      if (k && !exist.key) exist.key = k;
+      if (nom && !exist.nom) exist.nom = propre(nom);
+      exist.t = Date.now();
+    } else {
+      arr.push({ id, key: k, nom: propre(nom), t: Date.now() });
     }
+    try { sessionStorage.setItem(CLE_AUTO_REGUL_IGNORES, JSON.stringify(arr)); } catch { /* rien */ }
     majBarreAutoRegul();
   }
-  function estFicheIgnoreeAutoRegul(nom) {
+  function estFicheIgnoreeAutoRegul(nom, dossierId = '') {
+    const id = String(dossierId || '').trim();
     const k = simple(nom);
-    if (!k) return false;
+    if (!id && !k) return false;
     const arr = lireIgnoresAutoRegul();
-    if (arr.some((x) => x.key === k)) return true;
-    const mots = k.split(' ').filter((w) => w.length >= 3);
+    // 1. Correspondance exacte par ID de dossier Somelog (infaillible même sur noms composés ou PDF chiffrés)
+    if (id && arr.some((x) => x.id && x.id === id)) return true;
+    // 2. Correspondance par nom normalisé
+    if (k && arr.some((x) => x.key && (x.key === k || x.key.includes(k) || k.includes(x.key)))) return true;
+    const mots = k ? k.split(' ').filter((w) => w.length >= 3) : [];
     if (mots.length >= 2) {
-      return arr.some((x) => mots.slice(0, 2).every((m) => x.key.includes(m)));
+      return arr.some((x) => x.key && mots.slice(0, 2).every((m) => x.key.includes(m)));
     }
     return false;
   }
@@ -3363,9 +3396,10 @@
       if (tables.length) {
         return tables.map((el) => {
           const nom = propre(el.querySelector('.cssBandeauVCTPatient')?.textContent || '');
-          const texte = propre(el.textContent);
+          const dossierId = extraireDossierIdRow(el);
+          const texte = propre(el.innerText || el.textContent);
           const tagObj = lireTagRegul(nom);
-          return { el, nom, texte, tag: tagObj?.tag || '' };
+          return { el, dossierId, nom, texte, tag: tagObj?.tag || '' };
         });
       }
     }
@@ -3521,7 +3555,7 @@
         }
       }
       const resLignes = lignesResultatsFileR();
-      const eligibles = resLignes.filter((x) => !estFicheIgnoreeAutoRegul(x.nom));
+      const eligibles = resLignes.filter((x) => !estFicheIgnoreeAutoRegul(x.nom, x.dossierId));
       if (!eligibles.length) {
         annulerActionAutoRegul();
         autoRegulEtat.nbRVideDetecte = autoRegulEtat.dernierNbR ?? 0;
@@ -3531,7 +3565,7 @@
       }
       // Le plus récent est en bas de la section Résultats
       const cible = eligibles[eligibles.length - 1];
-      const cleAct = `fileR:${simple(cible.nom)}`;
+      const cleAct = `fileR:${cible.dossierId || simple(cible.nom)}`;
       if (autoRegulEtat.actionPrevue === cleAct) return;
       annulerActionAutoRegul();
       autoRegulEtat.actionPrevue = cleAct;
@@ -3541,7 +3575,7 @@
         autoRegulEtat.timerAction = null;
         autoRegulEtat.actionPrevue = '';
         if (!autoRegulEtat.actif || document.hidden || serveurOccupe() || !estSurFileR()) return;
-        const frais = lignesResultatsFileR().filter((x) => !estFicheIgnoreeAutoRegul(x.nom));
+        const frais = lignesResultatsFileR().filter((x) => !estFicheIgnoreeAutoRegul(x.nom, x.dossierId));
         const dernier = frais[frais.length - 1];
         if (!dernier) return;
         const fleche = trouverFlechePriseLigne(dernier.el);
@@ -5486,10 +5520,11 @@
         fixerModeRegul(true, false);
       }
     }
-    // Si le médecin clique manuellement LISTE ou la coche verte de remise en attente dans Somelog, ignore cette fiche en mode Auto Régul
-    if (autoRegulEtat.actif && e.target.closest('td[name="iconeListe"], td[name="iconeCMDN1"].iConeAttCompteRendu')) {
+    // Si le médecin clique manuellement LISTE ou la coche verte de remise en attente dans Somelog, ignore cette fiche en mode Auto Régul (même si Auto était en pause)
+    if (e.target.closest('td[name="iconeListe"], td[name="iconeCMDN1"].iConeAttCompteRendu')) {
       const infosAtt = lireInfosRegulFiche();
-      if (infosAtt.nom) marquerFicheIgnoreeAutoRegul(infosAtt.nom);
+      const dIdAtt = dossierActifIdRegul();
+      if (infosAtt.nom || dIdAtt) marquerFicheIgnoreeAutoRegul(infosAtt.nom, dIdAtt);
     }
     const t = e.target.children.length === 0 ? propre(e.target.textContent) : '';
     if (['ATCD', 'EXAM', 'CAT'].includes(t)) {
