@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.45
+// @version      2.46
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.45';
+  const VERSION_COPILOTE = '2.46';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1726,7 +1726,7 @@
   const RE_BRUIT_MINEUR = /anisocytose|basophile|volume plaquettaire|v\.?p\.?m|t\.?c\.?m\.?h|c\.?c\.?m\.?h|r\.?d\.?w/i;
   const RE_ECBU_CLES = /\b(ECBU|UROCULTURE|CYTOLOGIE URINAIRE|BACT[EÉ]RIOLOGIE URINAIRE|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE DES URINES|LEUCOCYTURIE|H[EÉ]MATURIE|ANTIBIOGRAMME|UFC\/mL|ESCHERICHIA COLI|E\.\s*COLI|KLEBSIELLA|PROTEUS|ENTEROCOCCUS|ENTEROBACTER|PSEUDOMONAS|STAPHYLOCOCCUS SAPROPHYTICUS|STREPTOCOCCUS AGALACTIAE|CULTURE ST[EÉ]RILE|FLORE POLYMORPHE)\b/i;
   const RE_SIGNATURE_BILAN = /(Analyses Sanguines|HEMATOLOGIE|BIOCHIMIE|HEMOGRAMME|BACTERIOLOGIE|ECBU|UROCULTURE|IONOGRAMME|Laboratoire de Biologie|Edition\s*:\s*Compl|pr[eé]lev[eé] le|ACCREDITATION NF EN ISO)/i;
-  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+demande\s*:|Date\s+de\s+Naissance\s*:|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT|LES\s+SORINIERES)|\d+\s+(?:r|rue|bd|av|avenue|impasse)\b.*-\s*\d{5}|BLG\s|ARNOFR\b|CJV\b|SOR\s|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
+  const RE_LIGNE_BRUIT_ADMIN = /^(BIOLIANCE\b|LABORIZON\b|Biogroup\b|LABORATOIRE DE\b|SOS MEDECINS|ACCREDITATION NF|Liste des sites et port|sur www\.cofrac|Tous les r[eé]sultats suivis|sont couverts par l'accr|Laboratoire de Biologie|Biologiste m[eé]dical|Biologistes m[eé]dicaux|Tel\s*:|Web\s*:|Edition\s*:\s*Compl|[EÉ]dition\s*:\s*Compl|Docteur\s+[A-Z]|[A-Z]{4,8}\d\s+Docteur\b|M[eé]decin\s*:|N°\s*Demande\s*:|Date\s+demande\s*:|Date\s+de\s+Naissance\s*:|Patient,\s*identit[eé]|N[eé]\(e\)\s*:|INSi?\s*:|Validation\s+(?:le|biologique)\s*:|Nom naissance|Nom d'usage|Pr[eé]nom\s*:|Sexe\s*:|IPP\s*:|PR[EÉ]L[EÈ]VEMENT\s+RE[ÇC]U\b|Num[eé]ration r[eé]alis[eé]e|Imp[eé]dance,\s*spectrophot|flux\s*-\s*AUTOMATE|Analyses Sanguines$|={5,}|-{5,}|\d{5}\s+(?:NANTES|COUERON|REZE|ORVAULT|SAUTRON|ST\s|SAINT|LES\s+SORINIERES)|\d+(?:-\d+)?\s+(?:r|rue|rte|route|bd|av|avenue|impasse)\b.*-\s*\d{5}|BLG\s|ARNOFR\b|CJV\b|SOR\s|CHALMAR\b|CR[EÉ]ATININE$|labo\.richard@|Supprimer ce r[eé]sultat)/i;
   const RE_BOILERPLATE_LABO = /(?:alerte\s+ANSM|pic\s+IgM|pr[eé]l[eè]vement\s+de\s+contr[oô]le|clairance\s+vraie|recueil\s+des\s+urines\s+de\s+24\s*h|AUTOMATE\s+(?:ROCHE|SYSMEX|STAGO|BECKMAN|ABBOTT|SIEMENS)|Technique\s+(?:enzymatique|colorim[eé]trique|immun|par\s+potentiom)|Immunoturbidim[eé]trie|formule\s+de\s+Friedewald|femme\s+enceinte\s+doit\s+[eê]tre|SFD\s+et\s+du\s+CNGOF|Guidelines\s+ESC|niveau\s+de\s+risque\s+coronaire|tabagisme,\s+la\s+pression|Valeur\s+(?:r[eé]f[eé]rence|souhaitable|critique)|Aspect\s+du\s+s[eé]rum|Poids\s+en\s+kgs|En\s+cas\s+de\s+valeur\s+perturb[eé]e|En\s+cas\s+de\s+doute\s+ou\s+de\s+r[eé]sultat|En\s+pr[eé]sence\s+de\s+facteurs\s+de\s+risque)/i;
   const RE_TITRE_SECTION = /^(HEMATOLOGIE|H[EÉ]MATOLOGIE|HEMOGRAMME|H[EÉ]MOGRAMME|FORMULE LEUCOCYTAIRE|NUM[EÉ]RATION PLAQUETTAIRE|BIOCHIMIE|IONOGRAMME(?:\s+SANGUIN)?|EXPLORATION D'UNE ANOMALIE LIPIDIQUE|BILAN LIPIDIQUE|BILAN R[EÉ]NAL|FONCTION R[EÉ]NALE|BILAN H[EÉ]PATIQUE|ENZYMOLOGIE|COAGULATION|H[EÉ]MOSTASE|HORMONOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|MYCOLOGIE|VIROLOGIE|BIOLOGIE\s+MOL[EÉ]CULAIRE|COPROCULTURE|PARASITOLOGIE[^\n]*|EXAMEN\s+PARASITOLOGIQUE[^\n]*|SELLES|PR[EÉ]L[EÈ]VEMENT[^\n]*|PCR[^\n]*|RECHERCHE\s+DE[^\n]*|ECBU|EXAMEN CYTOBACT[EÉ]RIOLOGIQUE[^\n]*|ANTIBIOGRAMME|S[EÉ]ROLOGIE|IMMUNO[-\s]*S[EÉ]ROLOGIE|MARQUEURS CARDIAQUES|URINES)$/i;
 
@@ -2237,8 +2237,10 @@
           }
         }
       } else if (l.length >= 4 && l.length <= 220) {
-        const estAtbS = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bS\b/i.test(l);
-        const estAtbR = /\b(Amoxicilline|Augmentin|Pivm[eé]cillinam|Fosfomycine|Nitrofuranto|Furadantine|C[eé]fixime|Ceftriaxone|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Bactrim)\b.*\bR\b/i.test(l);
+        const dansAtb = /ANTIBIOGRAMME/i.test(secCourante.titre);
+        const reAtbNom = /\b(Amoxicilline(?:\s*(?:\+|\/|-)\s*(?:ac\.?\s*clav(?:ulanique)?|clavulanate))?|Augmentin|Ampicilline|Ticarcilline|Pip[eé]racilline|Tazocilline|Pivm[eé]cillinam|M[eé]cillinam|T[eé]mocilline|C[eé]falexine|C[eé]fazoline|C[eé]furoxime|C[eé]fixime|Ceftriaxone|C[eé]fotaxime|Ceftazidime|C[eé]f[eé]pime|C[eé]foxitine|Aztr[eé]onam|Ertap[eé]n[eè]me|Imip[eé]n[eè]me|M[eé]rop[eé]n[eè]me|Fosfomycine|Nitrofuranto[iï]ne|Furadantine|Ofloxacine|Ciprofloxacine|L[eé]vofloxacine|Norfloxacine|Cotrimoxazole|Trim[eé]thoprime|Sulfam[eé]thoxazole|Bactrim|Gentamicine|Tobramycine|Amikacine|T[eé]tracycline|Doxycycline|[EÉ]rythromycine|Clindamycine|Pristinamycine|Vancomycine|Lin[eé]zolide|Rifampicine)\b/i;
+        const estAtbR = (reAtbNom.test(l) || dansAtb) && (/\bR[eé]sistante?\b/i.test(l) || /(?:[:\s.])R(?:\s|$|\()/.test(l));
+        const estAtbS = !estAtbR && (reAtbNom.test(l) || dansAtb) && (/\bSensible\b/i.test(l) || /(?:[:\s.])S(?:\s|$|\()/.test(l));
         if (secCourante.lignes.length > 0 || estEcbu || /positif|n[eé]gatif|st[eé]rile|germe|culture|flore|conclusion|commentaire|anormal|r[eé]sultat|analyse|examen|absence|pr[eé]sence|d[eé]tect[eé]|identifi[eé]|recherche|salmonell|shigell|campylobacter|yersinia|rotavirus|ad[eé]novirus|norovirus|clostrid|parasite|kyste|oeuf|amibe|levure|candida|sang|selles/i.test(l)) {
           secCourante.lignes.push({ kind: 'texte', texte: l, estAtbS, estAtbR });
         }
@@ -2252,25 +2254,49 @@
     if (estEcbu) {
       const leuco = (texte.match(/Leucocytes[^\n]{0,45}/i) || [''])[0];
       const hemat = (texte.match(/H[eé]maties[^\n]{0,45}/i) || [''])[0];
-      const germes = lignes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Culture st[eé]rile|Absence de germe|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 3);
+      const germes = lignes.filter((l) => /\b(Escherichia|Klebsiella|Proteus|Enterococcus|Enterobacter|Pseudomonas|Staphylococcus|Streptococcus|Candida|Citrobacter|Morganella|Serratia|Culture\s*:?\s*st[eé]rile|Absence de germe|Flore polymorphe|UFC)\b/i.test(l)).slice(0, 4);
       const atbS = [];
       const atbR = [];
-      const reAtb = /\b(Amoxicilline(?:\s*\+\s*ac\.?\s*clav)?|Augmentin|Pivm[eé]cillinam|M[eé]cillinam|Fosfomycine|Nitrofuranto[iï]ne|Furadantine|C[eé]fixime|Ceftriaxone|C[eé]fotaxime|Ofloxacine|Ciprofloxacine|Cotrimoxazole|Trim[eé]thoprime|Bactrim)\b[^\n]{0,25}\b([SRI])\b/gi;
+      const atbI = [];
+      const reAtb = /\b(Amoxicilline(?:\s*(?:\+|\/|-)\s*(?:ac\.?\s*clav(?:ulanique)?|clavulanate))?|Augmentin|Ampicilline|Ticarcilline(?:\s*(?:\+|\/|-)\s*ac\.?\s*clav(?:ulanique)?)?|Pip[eé]racilline(?:\s*(?:\+|\/|-)\s*tazobactam)?|Tazocilline|Pivm[eé]cillinam|M[eé]cillinam|T[eé]mocilline|C[eé]falexine|C[eé]fazoline|C[eé]furoxime|C[eé]fixime|Ceftriaxone|C[eé]fotaxime|Ceftazidime|C[eé]f[eé]pime|C[eé]foxitine|Aztr[eé]onam|Ertap[eé]n[eè]me|Imip[eé]n[eè]me|M[eé]rop[eé]n[eè]me|Fosfomycine(?:\s*trom[eé]tamol)?|Nitrofuranto[iï]ne|Furadantine|Ofloxacine|Ciprofloxacine|L[eé]vofloxacine|Norfloxacine|Cotrimoxazole|Trim[eé]thoprime(?:\s*(?:\+|\/|-)\s*sulfam[eé]thoxazole)?|Sulfam[eé]thoxazole(?:\s*(?:\+|\/|-)\s*trim[eé]thoprime)?|Bactrim|Gentamicine|Tobramycine|Amikacine|T[eé]tracycline|Doxycycline|[EÉ]rythromycine|Clindamycine|Pristinamycine|Vancomycine|Lin[eé]zolide|Rifampicine)\b[^\n]{0,35}?(?:\b(R[eé]sistante?|Sensible|Interm[eé]diaire)\b|(?:[:\s.])([SRI])(?:\s|$|\())/gi;
       for (const m of texte.matchAll(reAtb)) {
         const nomAtb = propre(m[1]);
-        if (m[2].toUpperCase() === 'S' && !atbS.includes(nomAtb)) atbS.push(nomAtb);
-        else if (m[2].toUpperCase() === 'R' && !atbR.includes(nomAtb)) atbR.push(nomAtb);
+        const code = (m[2] ? m[2][0] : m[3]).toUpperCase();
+        if (code === 'R' && !atbR.some((x) => simple(x) === simple(nomAtb))) atbR.push(nomAtb);
+        else if (code === 'S' && !atbS.some((x) => simple(x) === simple(nomAtb))) atbS.push(nomAtb);
+        else if (code === 'I' && !atbI.some((x) => simple(x) === simple(nomAtb))) atbI.push(nomAtb);
       }
-      ecbu = { leuco: nettoyerApicrypt(leuco), hemat: nettoyerApicrypt(hemat), germes, atbS: atbS.slice(0, 8), atbR: atbR.slice(0, 6) };
+      // Filet de sécurité : capture aussi toute ligne R dans la section ANTIBIOGRAMME même si l'ATB n'est pas dans la liste
+      for (const sec of sections) {
+        if (!/ANTIBIOGRAMME/i.test(sec.titre)) continue;
+        for (const item of sec.lignes) {
+          if (item.kind === 'texte' && item.estAtbR) {
+            const nom = propre(item.texte.replace(/(?:\s*:\s*|\s+)(?:R[eé]sistante?|R)\b.*$/i, ''));
+            if (nom && nom.length <= 45 && !atbR.some((x) => simple(x) === simple(nom))) atbR.push(nom);
+          }
+        }
+      }
+      const aAntibiogramme = /\bANTIBIOGRAMME\b/i.test(texte) || (atbS.length + atbR.length + atbI.length >= 2);
+      const sterile = /\bCulture\s*:?\s*St[eé]rile\b|\bAbsence\s+de\s+germe\b/i.test(texte) && !aAntibiogramme;
+      ecbu = {
+        leuco: nettoyerApicrypt(leuco),
+        hemat: nettoyerApicrypt(hemat),
+        germes,
+        sterile,
+        aAntibiogramme,
+        atbS: atbS.slice(0, 15),
+        atbR: atbR.slice(0, 15),
+        atbI: atbI.slice(0, 8),
+      };
     }
 
     // Synthèse microbiologie / coproculture / parasitologie / PCR pour l'encadré Essentiels
     let microbio = null;
     const estMicrobio = estEcbu || /\b(?:COPROCULTURE|PARASITOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|VIROLOGIE|MYCOLOGIE|CULTURE|GERME|SALMONELL|SHIGELL|CAMPYLOBACTER|YERSINIA|ROTAVIRUS|AD[EÉ]NOVIRUS|NOROVIRUS|CLOSTRIDI|PARASITE|PCR\b|PR[EÉ]L[EÈ]VEMENT)/i.test(texte);
     if (estMicrobio) {
-      const reNeg = /\b(?:absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|non\s+d[eé]tect[eé]e?|ind[eé]tectable|culture\s+st[eé]rile|st[eé]rile|pas\s+de\s+germe|flore\s+(?:commensale|normale|habituelle|saprophyte|polymorphe))\b/i;
+      const reNeg = /\b(?:absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|non\s+d[eé]tect[eé]e?|ind[eé]tectable|culture\s*:?\s*st[eé]rile|st[eé]rile|pas\s+de\s+germe|flore\s+(?:commensale|normale|habituelle|saprophyte|polymorphe))\b/i;
       const reBoiler = /\b(?:m[eé]thode|technique|milieu|g[eé]lose|automate|spectrom[eé]trie|maldi|cofrac|accr[eé]dit|interpr[eé]tation|recommandation|commentaire|si\s+positif|en\s+cas\s+de|permettant|sensibilit[eé]|sp[eé]cificit[eé]|seuil|contr[oô]le|recueil|conservation|transport)\b/i;
-      const rePatho = /\b(Salmonella(?:\s+spp\.?)?|Shigella(?:\s+spp\.?)?|Campylobacter(?:\s+[a-z]+)?|Yersinia(?:\s+[a-z]+)?|Clostridi(?:oides|um)\s+difficile|Escherichia\s+coli|E\.\s*coli|Klebsiella(?:\s+[a-z]+)?|Proteus(?:\s+[a-z]+)?|Enterococcus(?:\s+[a-z]+)?|Enterobacter(?:\s+[a-z]+)?|Pseudomonas(?:\s+[a-z]+)?|Staphylococcus(?:\s+[a-z]+)?|Streptococcus(?:\s+[a-z]+)?|Candida(?:\s+[a-z]+)?|Giardia(?:\s+[a-z]+)?|Cryptosporidium|Entamoeba|Blastocystis|Rotavirus|Norovirus|Ad[eé]novirus|Astrovirus|Sapovirus|SARS-CoV-2|Grippe\s*[AB]?|Influenza|VRS|Chlamydia|Neisseria|Mycoplasma|Bordetella|Helicobacter\s+pylori)\b/i;
+      const rePatho = /\b(Salmonella(?:\s+spp\.?)?|Shigella(?:\s+spp\.?)?|Campylobacter(?:\s+[a-z]+)?|Yersinia(?:\s+[a-z]+)?|Clostridi(?:oides|um)\s+difficile|Escherichia\s+coli|E\.\s*coli|Klebsiella(?:\s+[a-z]+)?|Proteus(?:\s+[a-z]+)?|Enterococcus(?:\s+[a-z]+)?|Enterobacter(?:\s+[a-z]+)?|Pseudomonas(?:\s+[a-z]+)?|Staphylococcus(?:\s+[a-z]+)?|Streptococcus(?:\s+[a-z]+)?|Candida(?:\s+[a-z]+)?|Citrobacter(?:\s+[a-z]+)?|Morganella(?:\s+[a-z]+)?|Serratia(?:\s+[a-z]+)?|Giardia(?:\s+[a-z]+)?|Cryptosporidium|Entamoeba|Blastocystis|Rotavirus|Norovirus|Ad[eé]novirus|Astrovirus|Sapovirus|SARS-CoV-2|Grippe\s*[AB]?|Influenza|VRS|Chlamydia|Neisseria|Mycoplasma|Bordetella|Helicobacter\s+pylori)\b/i;
       const reCellules = /\b(?:leucocytes?|h[eé]maties?|cellules?\s+[eé]pith|mucus|cristaux|fibres|amidon|flore)\b/i;
       let nbNeg = 0;
       const germesPos = [];
@@ -2289,7 +2315,14 @@
         }
       }
       if (germesPos.length > 0 || nbNeg > 0) {
-        microbio = { positif: germesPos.length > 0, germes: germesPos.slice(0, 6) };
+        const sterile = /\bCulture\s*:?\s*St[eé]rile\b/i.test(texte) && germesPos.length === 0;
+        microbio = {
+          positif: germesPos.length > 0,
+          sterile,
+          germes: germesPos.slice(0, 6),
+          aAntibiogramme: Boolean(ecbu?.aAntibiogramme),
+          atbR: ecbu?.atbR || [],
+        };
       }
     }
 
@@ -2416,11 +2449,31 @@
       if (b.microbio) {
         const resM = document.createElement('div');
         if (b.microbio.positif) {
-          resM.style.cssText = 'padding:7px 10px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;font-weight:700;font-size:12.5px;line-height:1.4';
-          resM.textContent = `GERME POSITIF : ${b.microbio.germes.join(' · ')}`;
+          const hasAtb = b.microbio.aAntibiogramme;
+          const resList = b.microbio.atbR || [];
+          const aucuneRes = hasAtb && resList.length === 0;
+          resM.style.cssText = aucuneRes
+            ? 'padding:7px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:700;font-size:12.5px;line-height:1.45'
+            : 'padding:7px 10px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;font-weight:700;font-size:12.5px;line-height:1.45';
+          const l1 = document.createElement('div');
+          l1.textContent = `${hasAtb ? 'Bactérie' : 'GERME POSITIF'} : ${b.microbio.germes.join(' · ')}`;
+          resM.append(l1);
+          if (hasAtb) {
+            const l2 = document.createElement('div');
+            l2.style.marginTop = '2px';
+            if (resList.length === 0) {
+              l2.textContent = 'AUCUNE RÉSISTANCE';
+              l2.style.fontWeight = '800';
+            } else {
+              l2.textContent = `RÉSISTANCES (R) : ${resList.join(', ')}`;
+              l2.style.color = '#b91c1c';
+              l2.style.fontWeight = '800';
+            }
+            resM.append(l2);
+          }
         } else {
           resM.style.cssText = 'padding:7px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:800;font-size:12.5px;line-height:1.4';
-          resM.textContent = 'ABSENCE DE GERME';
+          resM.textContent = b.microbio.sterile ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
         }
         secEss.append(resM);
       }
@@ -2433,11 +2486,20 @@
       secE.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h ecbu', textContent: 'Synthèse ECBU' }));
       const body = document.createElement('div');
       body.style.cssText = 'padding:6px 8px;font-size:12px;display:flex;flex-direction:column;gap:3px';
+      if (b.ecbu.sterile) {
+        body.append(Object.assign(document.createElement('div'), { textContent: 'CULTURE : Stérile', style: 'color:#15803d;font-weight:800' }));
+      }
       for (const line of [b.ecbu.leuco, b.ecbu.hemat, ...b.ecbu.germes].filter(Boolean)) {
+        if (b.ecbu.sterile && /culture\s*:?\s*st[eé]rile/i.test(line)) continue;
         body.append(Object.assign(document.createElement('div'), { textContent: line }));
       }
-      if (b.ecbu.atbS.length) body.append(Object.assign(document.createElement('div'), { textContent: `Sensible (S) : ${b.ecbu.atbS.join(', ')}`, style: 'color:#15803d;font-weight:700' }));
-      if (b.ecbu.atbR.length) body.append(Object.assign(document.createElement('div'), { textContent: `Résistant (R) : ${b.ecbu.atbR.join(', ')}`, style: 'color:#b91c1c;font-weight:600' }));
+      if (b.ecbu.aAntibiogramme) {
+        if (b.ecbu.atbR.length) {
+          body.append(Object.assign(document.createElement('div'), { textContent: `Résistances (R) : ${b.ecbu.atbR.join(', ')}`, style: 'color:#b91c1c;font-weight:700' }));
+        } else {
+          body.append(Object.assign(document.createElement('div'), { textContent: 'Aucune résistance', style: 'color:#15803d;font-weight:700' }));
+        }
+      }
       secE.append(body);
       wrap.append(secE);
     }
@@ -2450,8 +2512,9 @@
       if (mesures.length) box.append(creerTableauMesures(mesures, false));
       for (const tx of textes) {
         const p = document.createElement('div');
+        // En antibiogramme : uniquement les résistances (R) en rouge ; le reste reste neutre pour sauter aux yeux
         p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;'
-          + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : tx.estAtbR ? 'color:#b91c1c;font-weight:600;background:#fef2f2' : 'color:#334155');
+          + (tx.estAtbR ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626' : 'color:#334155');
         p.textContent = tx.texte;
         box.append(p);
       }
