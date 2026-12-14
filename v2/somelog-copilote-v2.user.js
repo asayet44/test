@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.37
+// @version      2.38
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.37';
+  const VERSION_COPILOTE = '2.38';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1844,7 +1844,8 @@
   }
 
   function lireInfosRegulFiche() {
-    const t = document.body?.textContent || '';
+    const scope = document.getElementById('divMilieu') || document.body;
+    const t = scope?.textContent || '';
     const mTel = t.match(/\b(0[1-9](?:[\s.-]?\d{2}){4})\b/);
     const tel = mTel ? mTel[1].replace(/[^\d]/g, '') : '';
     const telFmt = tel ? tel.replace(/(\d{2})(?=\d)/g, '$1 ').trim() : '';
@@ -2682,35 +2683,62 @@
     return { btnOrange, btnVert, icones };
   }
 
-  function trouverBtnTransfertAttente() {
-    return [...document.querySelectorAll('td[name="iconeTranfertN1"], [id^="iconeTranfertN1_"]')]
-      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
-  }
-
-  function trouverBtnListeAttente() {
-    return [...document.querySelectorAll('td[name="iconeListe"], [id^="iconeListe_"]')]
-      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
-  }
-
-  function trouverBtnValiderAttente() {
-    const exact = [...document.querySelectorAll('td[name="iconeCMDN1"].iConeAttCompteRendu, [id^="iconeCMDN1_"].iConeAttCompteRendu')]
+  function dossierActifIdRegul() {
+    const scope = document.getElementById('divMilieu') || document;
+    const tbl = [...scope.querySelectorAll('table[id^="tableRegulationN1_"]')]
       .find((el) => !estCopilote(el) && estVisibleEl(el));
-    if (exact) return exact;
-    return trouverBarreHautRegul().btnVert;
+    return tbl ? tbl.id.replace('tableRegulationN1_', '') : '';
   }
 
-  function trouverChampCommentaireAttente() {
-    // Sélecteur exact Somelog : <textarea id="txtCR_..." name="txtCR" class="cssCompteRenduTexte">
-    const exact = [...document.querySelectorAll('textarea[name="txtCR"], textarea.cssCompteRenduTexte, textarea[id^="txtCR_"]')]
-      .find((i) => !estCopilote(i) && estVisibleEl(i));
-    if (exact) return exact;
-    // Repli générique
-    return [...document.querySelectorAll('textarea, input[type=text], input:not([type])')].find((i) => {
-      if (estCopilote(i) || !estVisibleEl(i)) return false;
-      if ((i.placeholder || '').startsWith('Commentaire')) return false;
-      const r = i.getBoundingClientRect();
-      return r.top >= 110 && r.top <= 360 && r.width >= 100;
-    }) || null;
+  function trouverBtnTransfertAttente(dossierId = dossierActifIdRegul()) {
+    if (dossierId) {
+      const exact = document.getElementById(`iconeTranfertN1_${dossierId}`);
+      if (exact && estVisibleEl(exact)) return exact;
+    }
+    const scope = document.getElementById('divMilieu') || document;
+    return [...scope.querySelectorAll('td[name="iconeTranfertN1"], [id^="iconeTranfertN1_"]')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
+  }
+
+  function trouverBtnListeAttente(dossierId = dossierActifIdRegul()) {
+    if (dossierId) {
+      const exact = document.getElementById(`iconeListe_${dossierId}`);
+      if (exact && estVisibleEl(exact)) return exact;
+    }
+    const scope = document.getElementById('divMilieu') || document;
+    return [...scope.querySelectorAll('td[name="iconeListe"], [id^="iconeListe_"]')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
+  }
+
+  function trouverBtnValiderAttente(dossierId = dossierActifIdRegul()) {
+    // SÉCURITÉ CRITIQUE : ne clique JAMAIS iconeCMDN1 tant qu'il est en état drapeau à damier (iconeAttEntV / AttEntV = Entrée visite) !
+    // On accepte UNIQUEMENT l'icône passée en mode remise en liste : classe iConeAttCompteRendu (et/ou etat="AttCompteRenduRA").
+    const estValideRemiseListe = (el) => {
+      if (!el || estCopilote(el) || !estVisibleEl(el)) return false;
+      if (el.classList.contains('iconeAttEntV') || el.getAttribute('etat') === 'AttEntV') return false;
+      return el.classList.contains('iConeAttCompteRendu') || el.getAttribute('etat') === 'AttCompteRenduRA';
+    };
+    if (dossierId) {
+      const exact = document.getElementById(`iconeCMDN1_${dossierId}`);
+      if (estValideRemiseListe(exact)) return exact;
+      return null;
+    }
+    const scope = document.getElementById('divMilieu') || document;
+    return [...scope.querySelectorAll('td[name="iconeCMDN1"], [id^="iconeCMDN1_"]')]
+      .find(estValideRemiseListe) || null;
+  }
+
+  function trouverChampCommentaireAttente(dossierId = dossierActifIdRegul()) {
+    // SÉCURITÉ : uniquement le vrai champ Commentaire Somelog #txtCR_<dossierId> dans #divMilieu
+    // (jamais les <input *_New> hors-écran du panneau Nouvelle Fiche !)
+    if (dossierId) {
+      const exact = document.getElementById(`txtCR_${dossierId}`);
+      if (exact && estVisibleEl(exact)) return exact;
+      return null;
+    }
+    const scope = document.getElementById('divMilieu') || document;
+    return [...scope.querySelectorAll('textarea[name="txtCR"], textarea.cssCompteRenduTexte, textarea[id^="txtCR_"]')]
+      .find((i) => !estCopilote(i) && estVisibleEl(i)) || null;
   }
 
   async function remettreEnAttenteRegul(tag, motif) {
@@ -2720,43 +2748,42 @@
       sauverTagRegul(infos.nom, tag, motifFinal);
       marquerFicheIgnoreeAutoRegul(infos.nom);
     }
+    const dossierId = dossierActifIdRegul();
     regulEtat.statut = `Remise en attente (${tag})…`;
     majUI(true);
 
     // 1. Ouvre la remise en liste : flèche Transfert (iconeTranfertN1) → LISTE (iconeListe) → Commentaire (txtCR)
-    let champ = trouverChampCommentaireAttente();
+    let champ = trouverChampCommentaireAttente(dossierId);
     if (!champ) {
-      let btnListe = trouverBtnListeAttente();
+      let btnListe = trouverBtnListeAttente(dossierId);
       if (!btnListe) {
-        const btnTrans = trouverBtnTransfertAttente() || trouverBarreHautRegul().btnOrange;
+        const btnTrans = trouverBtnTransfertAttente(dossierId);
         if (!btnTrans) {
-          regulEtat.statut = `Tag « ${tag} » mémorisé — clique la flèche à droite de l'heure`;
+          regulEtat.statut = `Tag « ${tag} » mémorisé — bouton flèche introuvable`;
           return majUI(true);
         }
         btnTrans.click();
-        await attendreServeurLibre(true);
-        btnListe = await attendre(() => trouverBtnListeAttente(), 2500, 120);
+        btnListe = await attendre(() => trouverBtnListeAttente(dossierId), 2500, 100);
       }
-      if (btnListe) {
-        btnListe.click();
-        await attendreServeurLibre(true);
-        champ = await attendre(() => trouverChampCommentaireAttente(), 2500, 120);
-      } else {
-        champ = await attendre(() => trouverChampCommentaireAttente(), 1200, 120);
+      if (!btnListe) {
+        regulEtat.statut = `Tag « ${tag} » mémorisé — clique LISTE puis coche verte`;
+        return majUI(true);
       }
+      btnListe.click();
+      champ = await attendre(() => trouverChampCommentaireAttente(dossierId), 2500, 100);
     }
 
     if (!champ) {
-      regulEtat.statut = `Tag « ${tag} » mémorisé — clique LISTE puis coche verte`;
+      regulEtat.statut = `Tag « ${tag} » mémorisé — champ Commentaire non ouvert`;
       return majUI(true);
     }
 
-    // 2. Remplit le commentaire (ECBU / À rappeler / En attente)
+    // 2. Remplit le commentaire #txtCR_<dossierId> (ECBU / À rappeler / En attente)
     setValue(champ, motifFinal);
-    await pause(180);
+    await pause(150);
 
-    // 3. Clique la coche verte à droite du logo téléphone (iconeCMDN1.iConeAttCompteRendu)
-    const btnVert = await attendre(() => trouverBtnValiderAttente(), 2500, 120);
+    // 3. Attend et clique STRICTEMENT la coche verte iConeAttCompteRendu (JAMAIS le drapeau à damier iconeAttEntV !)
+    const btnVert = await attendre(() => trouverBtnValiderAttente(dossierId), 2500, 100);
     if (!btnVert) {
       regulEtat.statut = `Motif « ${motifFinal} » saisi — clique la coche verte à droite du téléphone`;
       return majUI(true);
