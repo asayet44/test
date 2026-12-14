@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.50
+// @version      2.51
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.50';
+  const VERSION_COPILOTE = '2.51';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1900,7 +1900,35 @@
     return { nom, age, tel, telFmt, motif, atcd, vu };
   }
 
-  const nettoyerApicrypt = (s) => propre(s)
+  function reparerMojibakeUtf8(s) {
+    if (!s || !/Ã[\x80-\xbf\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2013-\u2026\u2030\u2039\u203a\u20ac\u2122]|Â[\u00a0\u00b0\u00b2\u00b3 ]/.test(s)) return s;
+    const win1252 = {
+      0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87,
+      0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A, 0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91,
+      0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97, 0x02DC: 0x98,
+      0x2122: 0x99, 0x0161: 0x9A, 0x203A: 0x9B, 0x0153: 0x9C, 0x017E: 0x9E, 0x0178: 0x9F,
+    };
+    try {
+      const bytes = [];
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 256) bytes.push(c);
+        else if (win1252[c] !== undefined) bytes.push(win1252[c]);
+        else return s;
+      }
+      const dec = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+      return dec;
+    } catch {
+      return s
+        .replace(/Ã©/g, 'é').replace(/Ã¨/g, 'è').replace(/Ãª/g, 'ê').replace(/Ã«/g, 'ë')
+        .replace(/Ã /g, 'à ').replace(/Ã\u00a0/g, 'à').replace(/Ã¢/g, 'â').replace(/Ã®/g, 'î')
+        .replace(/Ã¯/g, 'ï').replace(/Ã´/g, 'ô').replace(/Ã¹/g, 'ù').replace(/Ã»/g, 'û')
+        .replace(/Ã§/g, 'ç').replace(/Ã‰/g, 'É').replace(/Ãˆ/g, 'È').replace(/Ã€/g, 'À')
+        .replace(/Â\u00a0/g, ' ').replace(/Â /g, ' ');
+    }
+  }
+
+  const nettoyerApicrypt = (s) => propre(reparerMojibakeUtf8(s))
     .replace(/m≤/g, 'm²')
     .replace(/n∫/g, 'n°')
     .replace(/\/mm3\b/gi, '/mm³')
@@ -1921,7 +1949,7 @@
   }
 
   const RE_VRAI_BILAN_LABO = /(?:BIOLIANCE|Laboratoire\s+de\s+Biologie|Analyses\s+Sanguines|fin\s+de\s+compte[-\s]*rendu|ACCREDITATION\s+NF\s+EN\s+ISO|[EÉ]dition\s*:\s*Compl|Biologiste\s+m[eé]dical|pr[eé]lev[eé]\s+le\s+\d{2}\/\d{2}|Culture\s+st[eé]rile|Absence\s+de\s+germe|Flore\s+polymorphe|Antibiogramme|Leucocyturie|Escherichia\s+coli|\d+(?:[.,]\d+)?\s*(?:g\/dL|mg\/L|mmol\/L|\/mm[3³]|\/mL|G\/L|T\/L|mL\/m|UI\/L|U\/L|µmol\/L|umol\/L|ng\/mL|pg\/mL|mUI\/L|UFC))/i;
-  const RE_IMAGERIE_CLES = /(?:Radiographie|Echographie|[EÉ]chographie|Scanner\b|Tomodensitom[eé]trie|TDM\b|IRM\b|Mammographie|Ost[eé]odensitom[eé]trie|Doppler|Scintigraphie|Mod[eè]le\s+de\s+l['’]appareil|dGy[\s*]cm|PDS\s+\d|iris-grim|irimed)/i;
+  const RE_IMAGERIE_CLES = /(?:Radiographies?|[EÉ]chographies?|Scanner\b|Tomodensitom[eé]trie|TDM\b|IRM\b|Mammographie|Ost[eé]odensitom[eé]trie|Doppler|Scintigraphie|Mod[eè]le\s+de\s+l['’]appareil|Clich[eé]s\s+et\s+compte-rendu|dGy[\s*]cm|PDS\s+\d|iris-grim|irimed)/i;
   const RE_CATALOGUE_PRESC_BIO = /(?:HEMATO\s+COAG\s+INFLAMMATION|Item\s+libre|\bAJ\b[\s\S]{0,60}\bDOM\b[\s\S]{0,60}\bURG\b[\s\S]{0,60}\bALD\b)/i;
 
   function estEcranPrescriptionBio() {
@@ -1971,7 +1999,7 @@
   }
 
   function parserCompteRenduImagerie(texte) {
-    const lignesBrutes = texte.replace(/\r/g, '').split('\n').map((l) => l.replace(/[\u200b-\u200d\ufeff\u00a0]/g, ' ').trim());
+    const lignesBrutes = reparerMojibakeUtf8(texte).replace(/\r/g, '').split('\n').map((l) => l.replace(/[\u200b-\u200d\ufeff\u00a0]/g, ' ').trim());
     // Retire l'en-tête administratif APICRYPT (pdf, nom, adresse, ddn, nir, emails .apicrypt.org) et la ligne « Supprimer ce résultat »
     let debut = 0;
     let dateDoc = '';
@@ -2016,7 +2044,7 @@
         techFoot.push(l);
         continue;
       }
-      if (/^(?:Dr\.?|Docteur)\s+[A-ZÀ-Ÿ]|^Courrier\s+dict[eé]|^Valid[eé]\s+[eé]lectroniquement/i.test(l)) {
+      if (/^(?:Bien\s+confraternellement|Confraternellement|Dr\.?|Docteur)\b|^Courrier\s+dict[eé]|^Valid[eé]\s+[eé]lectroniquement/i.test(l)) {
         section = 'signature';
         signature.push(l);
         continue;
@@ -2199,7 +2227,7 @@
       .replace(/<\/(?:td|th)>/gi, ' ');
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
-    return tmp.textContent || '';
+    return reparerMojibakeUtf8(tmp.textContent || '');
   }
 
   function analyserBilanDansPage() {
@@ -2214,11 +2242,10 @@
     const texteBrut = extraireTexteAvecSautsDeLigne(conteneur);
     const bandeau = bandeauPrecedentApi(conteneur);
     const estBandeauImagerie = Boolean(bandeau?.classList?.contains('bandeauIMAGERIE'));
-    const estBandeauLabo = Boolean(bandeau?.classList?.contains('bandeauLABORATOIRE'));
     const estSpanApi = conteneur.classList?.contains('cssAPITexte1');
 
-    // Cas 1 : Compte-rendu d'IMAGERIE / RADIOLOGIE (bandeauIMAGERIE ou mots-clés radiologie sans signature labo)
-    if (estBandeauImagerie || (!estBandeauLabo && estSpanApi && RE_IMAGERIE_CLES.test(texteBrut) && !RE_VRAI_BILAN_LABO.test(texteBrut))) {
+    // Cas 1 : Compte-rendu d'IMAGERIE / RADIOLOGIE (même si Somelog affiche l'icône fiole labo sur les mails interop-mssante !)
+    if (estBandeauImagerie || (estSpanApi && RE_IMAGERIE_CLES.test(texteBrut) && !RE_VRAI_BILAN_LABO.test(texteBrut))) {
       const imagerie = parserCompteRenduImagerie(texteBrut);
       return {
         present: true,
@@ -2472,16 +2499,18 @@
       wrap.append(boxT);
     }
 
-    if (im.conclusion.length) {
+    const blocPrincipal = im.conclusion.length ? im.conclusion : im.resultats;
+    const titrePrincipal = im.conclusion.length ? 'CONCLUSION' : 'RÉSULTATS';
+    if (blocPrincipal.length) {
       const boxC = document.createElement('div');
       boxC.style.cssText = 'border:1.5px solid #2563eb;border-left:5px solid #2563eb;background:#eff6ff;border-radius:8px;overflow:hidden';
       boxC.append(Object.assign(document.createElement('div'), {
-        textContent: 'CONCLUSION',
+        textContent: titrePrincipal,
         style: 'padding:4px 10px;background:#dbeafe;color:#1e40af;font-weight:800;font-size:11px;letter-spacing:.05em',
       }));
       const bodyC = document.createElement('div');
       bodyC.style.cssText = 'padding:8px 10px;font-size:13px;font-weight:600;color:#0f172a;line-height:1.45;display:flex;flex-direction:column;gap:5px';
-      for (const p of im.conclusion) {
+      for (const p of blocPrincipal) {
         bodyC.append(Object.assign(document.createElement('div'), { textContent: p }));
       }
       boxC.append(bodyC);
@@ -2502,7 +2531,7 @@
 
     addBloc('Indication', im.indication, 'color:#475569;font-size:12px;line-height:1.4');
     addBloc('Technique', im.technique, 'color:#475569;font-size:12px;line-height:1.4');
-    addBloc('Résultat', im.resultats);
+    if (im.conclusion.length) addBloc('Résultat', im.resultats);
 
     if (im.signature.length) {
       const sig = document.createElement('div');
@@ -3714,13 +3743,17 @@
       headBio.append(bioBtns);
       cardBio.append(headBio);
 
-      // 3a. Conclusion Imagerie directe dans Copilote
+      // 3a. Conclusion / Résultat Imagerie directe dans Copilote
       if (b.estImagerie && b.imagerie) {
-        const conc = b.imagerie.conclusion?.length ? b.imagerie.conclusion.join(' ') : (b.imagerie.titres?.join(' · ') || 'Voir le compte-rendu');
-        cardBio.append(Object.assign(document.createElement('div'), {
-          textContent: conc.slice(0, 320),
-          style: 'padding:6px 8px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:6px;font-size:11.5px;font-weight:600;color:#0f172a;line-height:1.4',
-        }));
+        const titreIm = b.imagerie.titres?.length ? b.imagerie.titres.join(' · ') : '';
+        const conc = b.imagerie.conclusion?.length
+          ? b.imagerie.conclusion.join(' ')
+          : (b.imagerie.resultats?.length ? b.imagerie.resultats.join(' ') : 'Voir le compte-rendu');
+        const boxIm = document.createElement('div');
+        boxIm.style.cssText = 'padding:6px 8px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:6px;font-size:11.5px;color:#0f172a;line-height:1.4;display:flex;flex-direction:column;gap:3px';
+        if (titreIm) boxIm.append(Object.assign(document.createElement('div'), { textContent: titreIm, style: 'font-size:10.5px;font-weight:700;color:#1d4ed8' }));
+        boxIm.append(Object.assign(document.createElement('div'), { textContent: conc.slice(0, 340), style: 'font-weight:600' }));
+        cardBio.append(boxIm);
       }
 
       // 3b. Marqueurs critiques OBLIGATOIRES (Troponine, D-Dimères, NT-proBNP/BNP) — TOUJOURS visibles, positifs ou négatifs !
