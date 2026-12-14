@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.58
+// @version      2.59
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.58';
+  const VERSION_COPILOTE = '2.59';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -3052,8 +3052,8 @@
         motif = avant;
       }
     }
-    if (corps.length > 520) corps = `${corps.slice(0, 517)}…`;
-    return { medecin, date, motif, texte: corps || t.slice(0, 420) };
+    if (corps.length > 2500) corps = `${corps.slice(0, 2497)}…`;
+    return { medecin, date, motif, texte: corps || t.slice(0, 2500) };
   }
 
   function lireResumeObservDansDom() {
@@ -3074,7 +3074,7 @@
       if (r.top < topMenus - 2) continue;
       if (el.children.length > 4) continue;
       const t = propre(el.innerText || el.textContent);
-      if (t.length < 10 || t.length > 1200) continue;
+      if (t.length < 10 || t.length > 4000) continue;
       if (/^(?:Supprimer|Imprimer|Fermer|Valider|Annuler)\b/i.test(t)) continue;
       if (!morceaux.some((m) => m.includes(t) || t.includes(m))) morceaux.push(t);
     }
@@ -4217,38 +4217,82 @@
     return box;
   }
 
-  function ouvrirMailtoRegul(emailDest, infos, b) {
+  function ouvrirMailtoRegul(emailDest) {
     const dest = propre(emailDest || '');
-    const sujet = b?.estImagerie
-      ? 'Résultat d’imagerie — SOS Médecins Nantes'
-      : (b?.estEcbu ? 'Résultat ECBU — SOS Médecins Nantes' : 'Résultats d’examens — SOS Médecins Nantes');
-    const lignes = ['Bonjour,', ''];
-    if (b && !b.pdfSeul) {
-      if (b.estImagerie && b.imagerie) {
-        const conc = b.imagerie.conclusion?.length ? b.imagerie.conclusion.join(' ') : (b.imagerie.resultats?.join(' ') || '');
-        lignes.push('Suite à votre examen d’imagerie, voici la conclusion :');
-        if (conc) lignes.push(conc);
-      } else if (b.estEcbu && b.microbio?.sterile) {
-        lignes.push('Votre examen cytobactériologique des urines (ECBU) est revenu stérile (absence d’infection bactérienne).');
-      } else if (b.estEcbu && (b.microbio?.positif || b.ecbu?.aAntibiogramme)) {
-        const ev = evaluerAntibioclicEcbu(b, infos, regulEtat.abclic.profil || profilAntibioclicParDefaut(infos), regulEtat.abclic.dfg, regulEtat.abclic.allergieBlact);
-        lignes.push(`Votre ECBU est revenu positif${ev.bacterie ? ' à ' + ev.bacterie : ''}.`);
-        if (ev.recommandee) {
-          lignes.push(`Traitement adapté : ${ev.recommandee.nom} — ${ev.recommandee.doseCalc || ev.recommandee.posoEff}.`);
-        }
-      } else if (estBioStrictementNormale(b)) {
-        lignes.push('Vos résultats biologiques sont revenus rassurants / normaux, sans modification thérapeutique nécessaire.');
-      } else if (b.anomaliesMajeures?.length) {
-        lignes.push('Veuillez trouver ci-joint vos résultats d’examens.');
-      } else {
-        lignes.push('Veuillez trouver ci-joint vos résultats d’examens.');
-      }
-    } else {
-      lignes.push('Veuillez trouver ci-joint les éléments suite à votre consultation.');
+    const sujet = 'Ordonnance';
+    const corps = [
+      'Bonjour,',
+      '',
+      'Veuillez trouver ci-joint votre ordonnance.',
+      '',
+      'Bien cordialement,',
+      'SOS Médecins Nantes',
+    ].join('\n');
+    const url = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent(sujet)}&body=${encodeURIComponent(corps)}`;
+    // Ouvre via un lien target="_blank" pour ne jamais quitter l'onglet Somelog si le navigateur délègue mailto: à Proton Mail Web
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.append(a);
+    a.click();
+    setTimeout(() => a.remove(), 200);
+  }
+
+  let obsPopoverTimer = null;
+  function fermerObsPopover() {
+    if (obsPopoverTimer) { clearTimeout(obsPopoverTimer); obsPopoverTimer = null; }
+    const ex = document.getElementById('cp-obs-popover');
+    if (ex) ex.remove();
+  }
+
+  function ouvrirObsPopover(ancreEl, obsObj) {
+    if (!obsObj?.texte) return;
+    if (obsPopoverTimer) { clearTimeout(obsPopoverTimer); obsPopoverTimer = null; }
+    let pop = document.getElementById('cp-obs-popover');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'cp-obs-popover';
+      pop.style.cssText = 'position:fixed;z-index:2147483646;width:430px;max-width:48vw;max-height:76vh;overflow-y:auto;background:#ffffff;border:1.5px solid #93c5fd;border-left:5px solid #2563eb;border-radius:10px;box-shadow:0 16px 38px rgba(15,23,42,.22);padding:14px 16px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;gap:8px';
+      pop.onmouseenter = () => {
+        if (obsPopoverTimer) { clearTimeout(obsPopoverTimer); obsPopoverTimer = null; }
+      };
+      pop.onmouseleave = () => {
+        obsPopoverTimer = setTimeout(fermerObsPopover, 120);
+      };
+      document.body.append(pop);
     }
-    lignes.push('', 'Bien cordialement,', 'SOS Médecins Nantes');
-    const url = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent(sujet)}&body=${encodeURIComponent(lignes.join('\n'))}`;
-    window.location.href = url;
+    pop.textContent = '';
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:6px';
+    hdr.append(Object.assign(document.createElement('span'), {
+      textContent: obsObj.motif || 'Dernière observation',
+      style: 'font-size:13.5px;font-weight:800;color:#1d4ed8;line-height:1.3',
+    }));
+    const meta = [obsObj.medecin && `Dr ${obsObj.medecin}`, obsObj.date].filter(Boolean).join(' · ');
+    if (meta) {
+      hdr.append(Object.assign(document.createElement('span'), {
+        textContent: meta,
+        style: 'font-size:11px;color:#64748b;white-space:nowrap;flex-shrink:0',
+      }));
+    }
+    pop.append(hdr);
+    pop.append(Object.assign(document.createElement('div'), {
+      textContent: obsObj.texte,
+      style: 'font-size:14.5px;color:#0f172a;line-height:1.55;white-space:pre-wrap;word-break:break-word',
+    }));
+
+    const r = ancreEl.getBoundingClientRect();
+    const panel = document.getElementById('copilote-pas');
+    const rp = panel ? panel.getBoundingClientRect() : r;
+    const popW = Math.min(430, Math.floor(window.innerWidth * 0.48));
+    let left = rp.left - popW - 10;
+    if (left < 10) left = Math.min(window.innerWidth - popW - 10, rp.right + 10);
+    pop.style.left = `${Math.max(10, Math.round(left))}px`;
+    const popH = Math.min(pop.scrollHeight + 4, Math.floor(window.innerHeight * 0.76));
+    const top = Math.max(10, Math.min(window.innerHeight - popH - 10, r.top - 10));
+    pop.style.top = `${Math.round(top)}px`;
   }
 
   function rendreCorpsRegulation(serveurBloque, forcer) {
@@ -4256,6 +4300,7 @@
     const dossierIdCourant = dossierActifIdRegul();
     if (dossierIdCourant && regulEtat.derniereObserv.dossierId !== dossierIdCourant) {
       regulEtat.derniereObserv = { dossierId: dossierIdCourant, medecin: '', date: '', motif: '', texte: '' };
+      fermerObsPopover();
     }
     if (dossierIdCourant && regulEtat.email.dossierId !== dossierIdCourant) {
       regulEtat.email = { dossierId: dossierIdCourant, valeur: infos.emailPatient || '' };
@@ -4319,45 +4364,44 @@
         style: 'font-size:10.5px;color:#64748b;line-height:1.3',
       }));
     }
-    // Encadré Dernière observ (extrait persistant même quand on est dans Trombone / CAT)
+    // Encadré Dernière observ (texte prioritaire plus grand + aperçu plein écran au survol de la souris)
     const boxObs = document.createElement('div');
-    boxObs.style.cssText = 'margin-top:4px;padding:5px 7px;background:#f8fafc;border:1px solid #e2e8f0;border-left:3px solid #3b82f6;border-radius:6px;display:flex;flex-direction:column;gap:3px';
+    boxObs.style.cssText = 'margin-top:4px;padding:7px 8px;background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #3b82f6;border-radius:6px;display:flex;flex-direction:column;gap:4px;cursor:default';
     const headObs = document.createElement('div');
     headObs.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
+    const metaObs = [obsObj.medecin && `Dr ${obsObj.medecin}`, obsObj.date].filter(Boolean).join(' · ');
     headObs.append(Object.assign(document.createElement('span'), {
-      textContent: 'Dernière observ',
-      style: 'font-size:10px;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:.03em',
+      textContent: metaObs || 'Dernière observ',
+      style: 'font-size:10px;font-weight:600;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
     }));
     const bLireObs = document.createElement('button');
     bLireObs.type = 'button';
     bLireObs.className = 'rg-tel';
     bLireObs.textContent = obsTxt ? '↻' : 'Lire observ';
-    bLireObs.title = 'Récupère un extrait de la dernière observation puis revient sur le bilan';
+    bLireObs.title = 'Récupère la dernière observation puis revient sur le bilan';
     bLireObs.onclick = () => ouvrirDernierPassageRegul(true);
     headObs.append(bLireObs);
     boxObs.append(headObs);
     if (obsTxt) {
-      if (obsObj.medecin || obsObj.date) {
-        const lMed = document.createElement('div');
-        lMed.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:11px';
-        if (obsObj.medecin) {
-          lMed.append(Object.assign(document.createElement('span'), { textContent: `Dr ${obsObj.medecin}`, style: 'font-weight:700;color:#0f172a' }));
-        }
-        if (obsObj.date) {
-          lMed.append(Object.assign(document.createElement('span'), { textContent: obsObj.date, style: 'font-size:10px;color:#64748b;white-space:nowrap' }));
-        }
-        boxObs.append(lMed);
-      }
       if (obsObj.motif) {
         boxObs.append(Object.assign(document.createElement('div'), {
           textContent: obsObj.motif,
-          style: 'font-size:11px;font-weight:700;color:#1d4ed8;background:#eff6ff;padding:2px 6px;border-radius:4px;line-height:1.3',
+          style: 'font-size:12px;font-weight:800;color:#1d4ed8;background:#eff6ff;padding:2px 6px;border-radius:4px;line-height:1.3',
         }));
       }
+      const txtEl = document.createElement('div');
+      txtEl.textContent = obsTxt;
+      txtEl.style.cssText = 'font-size:13px;color:#0f172a;line-height:1.45;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden';
+      boxObs.append(txtEl);
       boxObs.append(Object.assign(document.createElement('div'), {
-        textContent: obsTxt,
-        style: 'font-size:11.5px;color:#1e293b;line-height:1.45;max-height:110px;overflow-y:auto;padding-top:2px',
+        textContent: 'Survoler pour lire en grand',
+        style: 'font-size:10px;color:#3b82f6;font-weight:600;text-align:right',
       }));
+      boxObs.onmouseenter = () => ouvrirObsPopover(boxObs, obsObj);
+      boxObs.onmouseleave = () => {
+        if (obsPopoverTimer) clearTimeout(obsPopoverTimer);
+        obsPopoverTimer = setTimeout(fermerObsPopover, 120);
+      };
     } else {
       boxObs.append(Object.assign(document.createElement('div'), {
         textContent: 'Clique « Lire observ » ou l’onglet Observ pour afficher l’extrait ici.',
@@ -4515,21 +4559,7 @@
       corps.append(cardBio);
     }
 
-    // 4. CAT rapide 1-clic
-    const secCat = document.createElement('div');
-    secCat.className = 'rg-card';
-    secCat.append(Object.assign(document.createElement('div'), { className: 'cp-sec-title', textContent: 'CAT rapide (1 clic)' }));
-    const gCat = document.createElement('div');
-    gCat.className = 'rg-grid2';
-    for (const p of PHRASES_REGUL) {
-      const b = creerBtn(p.label, p.id.startsWith('ecbu') ? 'btn-ecbu' : 'btn-sec', () => insererTexteCATRegul(p.texte));
-      b.style.textAlign = 'center';
-      gCat.append(b);
-    }
-    secCat.append(gCat);
-    corps.append(secCat);
-
-    // 4-bis. Envoi mail rapide (mailto:)
+    // 4. Envoi mail rapide (mailto: — objet Ordonnance, compatible Proton Mail Web si défini par défaut dans Firefox)
     const secMail = document.createElement('div');
     secMail.className = 'rg-card';
     const rowMail = document.createElement('div');
@@ -4543,16 +4573,16 @@
     inpMail.onkeydown = (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        ouvrirMailtoRegul(inpMail.value, infos, regulEtat.bilan);
+        ouvrirMailtoRegul(inpMail.value);
       }
     };
     const bMail = document.createElement('button');
     bMail.type = 'button';
     bMail.className = 'btn btn-blue';
     bMail.textContent = '✉ Mail';
-    bMail.title = 'Ouvrir un mail pré-rempli (mailto:) dans ton client mail';
+    bMail.title = 'Ouvrir un mail pré-rempli (objet : Ordonnance) dans Proton Mail ou ton client mail par défaut';
     bMail.style.cssText = 'width:auto;padding:5px 9px;white-space:nowrap;font-size:11px';
-    bMail.onclick = () => ouvrirMailtoRegul(inpMail.value, infos, regulEtat.bilan);
+    bMail.onclick = () => ouvrirMailtoRegul(inpMail.value);
     rowMail.append(inpMail, bMail);
     secMail.append(rowMail);
     corps.append(secMail);
