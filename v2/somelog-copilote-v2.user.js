@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.39
+// @version      2.40
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.39';
+  const VERSION_COPILOTE = '2.40';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1818,8 +1818,12 @@
   }
 
   const estSurFileR = () => {
-    const t = document.body?.textContent || '';
-    return /\bR[eé]gulations\b/.test(t) && /\bRappels conseils\b/.test(t) && /\bR[eé]sultats\b/.test(t);
+    // Sélecteurs exacts Somelog de la page File R (conseiltelephonique)
+    const ids = ['divCTApicryptConteneur', 'divCTARegulerConteneur', 'divCTRappelConteneur', 'divCTApicrypt'];
+    if (ids.some((id) => { const el = document.getElementById(id); return el && estVisibleEl(el); })) return true;
+    const scope = document.getElementById('divMilieu') || document.body;
+    const t = scope?.textContent || '';
+    return /R[eé]gulations\s*\d/.test(t) && /Rappels conseils\s*\d/.test(t) && /R[eé]sultats\s*\d/.test(t);
   };
   const aComptabilitePAS = () => [...document.querySelectorAll('.cssModePaiement')].some((e) => !estCopilote(e) && estVisibleEl(e));
   const aZoneRappelPatient = () => {
@@ -1828,10 +1832,21 @@
   };
 
   function barre5IconesRegul() {
-    const conteneurs = document.querySelectorAll('tr, div, table');
+    const scope = document.getElementById('divMilieu') || document;
+    // 1. Sélecteur exact Somelog de la barre 5 onglets d'un dossier : <table id="divMenus_<dossierId>">
+    const tblExact = [...scope.querySelectorAll('table[id^="divMenus_"]')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el));
+    if (tblExact) {
+      const tds = [...tblExact.querySelectorAll('td.btnMenuSite, td')].filter((td) => estVisibleEl(td));
+      if (tds.length >= 5) return tds.slice(0, 5);
+    }
+    // 2. Repli générique (en excluant la barre utilitaire bleue du haut et la barre d'actions tableRegulationN1)
+    const conteneurs = scope.querySelectorAll('tr, div, table');
     for (const c of conteneurs) {
       if (c.children.length < 5 || c.children.length > 8) continue;
       if (estCopilote(c) || !estVisibleEl(c)) continue;
+      if (c.closest('table[id^="tableRegulationN1_"]') || c.id?.startsWith('tableRegulationN1_')) continue;
+      if (c.querySelector('.caseOption, .caseINSJob, .caseArchive, .caseMessagerieVide, .caseNouveauRdv, [name="iconeTranfertN1"], [name="iconeCMDN1"]')) continue;
       const enfants = [...c.children].filter((ch) => estVisibleEl(ch));
       if (enfants.length !== 5) continue;
       const rects = enfants.map((ch) => ch.getBoundingClientRect());
@@ -3020,8 +3035,8 @@
   }
 
   function majBarreAutoRegul() {
-    const surFiche = Boolean(commentaireVisible() || barre5IconesRegul());
     const surFileR = estSurFileR();
+    const surFiche = !surFileR && Boolean(commentaireVisible() || barre5IconesRegul());
     const tuileR = (!surFiche && !surFileR) ? trouverTuileR() : null;
     if (tuileR) autoRegulEtat.dernierNbR = tuileR.nb;
     const surAccueil = /accueil\.aspx/i.test(location.pathname || '');
@@ -3086,18 +3101,17 @@
     majBarreAutoRegul();
     if (!autoRegulEtat.actif || document.hidden || serveurOccupe()) return;
 
-    const surFiche = Boolean(commentaireVisible() || barre5IconesRegul());
-    if (surFiche) {
-      annulerActionAutoRegul();
-      autoRegulEtat.nbRVideDetecte = null;
-      if (autoRegulEtat.statut !== 'Dans le dossier') {
-        autoRegulEtat.statut = 'Dans le dossier';
-        majBarreAutoRegul();
-      }
-      return;
-    }
-
     if (estSurFileR()) {
+      // Si la section Résultats (#divCTApicrypt) est repliée mais qu'il y a des résultats (> 0), on l'ouvre d'abord
+      const contRes = document.getElementById('divCTApicrypt');
+      const enteteRes = document.getElementById('divCTApicryptConteneur');
+      if (enteteRes && estVisibleEl(enteteRes) && contRes && !estVisibleEl(contRes)) {
+        const mNbRes = (enteteRes.textContent || '').match(/(\d+)/);
+        if (mNbRes && parseInt(mNbRes[1], 10) > 0) {
+          enteteRes.click();
+          return;
+        }
+      }
       const resLignes = lignesResultatsFileR();
       const eligibles = resLignes.filter((x) => !estFicheIgnoreeAutoRegul(x.nom));
       if (!eligibles.length) {
@@ -3129,6 +3143,17 @@
         fixerModeRegul(true, false);
         fleche.click();
       }, 900);
+      return;
+    }
+
+    const surFiche = Boolean(commentaireVisible() || barre5IconesRegul());
+    if (surFiche) {
+      annulerActionAutoRegul();
+      autoRegulEtat.nbRVideDetecte = null;
+      if (autoRegulEtat.statut !== 'Dans le dossier') {
+        autoRegulEtat.statut = 'Dans le dossier';
+        majBarreAutoRegul();
+      }
       return;
     }
 
