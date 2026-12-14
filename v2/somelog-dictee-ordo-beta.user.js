@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2 BÊTA] Somelog Dictée → Ordo Vidal (mode Poso / Fréquence)
 // @namespace    copilote-somelog-v2-beta
-// @version      0.16
+// @version      0.17
 // @description  Launcher bêta indépendant : reçoit auto la section ORDONNANCE (--ordo), verrouille strictement sur le bon dossier patient (anti-prescription sur un autre patient), applique Antibioclic selon âge et poids, et prescrit dans Vidal (mode Poso).
 // @match        https://somenor.net/*
 // @grant        GM_getValue
@@ -1649,16 +1649,19 @@
     return Boolean(zoneRecherchePharmacie());
   }
 
-  // Repère tous les blocs médicaments ajoutés (en mode Matin/Midi/Soir OU en mode Poso/Fréquence)
+  // Repère tous les blocs médicaments VISIBLES ajoutés (en mode Matin/Midi/Soir OU en mode Poso/Fréquence)
   function blocsMedicaments() {
     const vus = new Set();
     const out = [];
     for (const d of feuilles('Durée')) {
+      if (!estVisible(d)) continue;
       for (let b = d.parentElement; b && b !== document.body; b = b.parentElement) {
-        const aMatin = feuilles('Matin', b).length > 0;
-        const aPoso = Boolean(trouverSelectFrequence(b) || feuilles('Poso', b).length > 0);
-        const nbSelects = b.querySelectorAll('select').length;
-        if ((aMatin || aPoso) && nbSelects >= 2 && b.getBoundingClientRect().height < 650) {
+        if (!estVisible(b)) continue;
+        const aMatin = feuilles('Matin', b).some((e) => estVisible(e));
+        const aPoso = Boolean(trouverSelectFrequence(b) || feuilles('Poso', b).some((e) => estVisible(e)));
+        const nbSelects = [...b.querySelectorAll('select')].filter((s) => estVisible(s)).length;
+        const h = b.getBoundingClientRect().height;
+        if ((aMatin || aPoso) && nbSelects >= 2 && h > 40 && h < 750) {
           if (!vus.has(b)) { vus.add(b); out.push(b); }
           break;
         }
@@ -1668,7 +1671,7 @@
   }
 
   function texteLibreBloc(bloc) {
-    return [...document.querySelectorAll('textarea')].find((t) => !estUI(t)
+    return [...document.querySelectorAll('textarea')].find((t) => !estUI(t) && estVisible(t)
       && !(t.placeholder || '').startsWith('Commentaire')
       && (bloc.contains(t) || (bloc.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)));
   }
@@ -1737,59 +1740,97 @@
 
   function trouverSelectFrequence(bloc) {
     return [...bloc.querySelectorAll('select')].find((s) =>
-      estVisible(s) && [...s.options].some((o) => /Fr[eé]quence|Toutes les 6 heures|Par jour/i.test(o.text))
+      estVisible(s) && [...s.options].some((o) => /Fr[eé]quence|Toutes les 6 heures|Toutes les 8 heures|Toutes les 12 heures|Par jour/i.test(o.text))
     ) || null;
   }
 
-  async function basculerEnModePosoFrequence(bloc) {
-    if (trouverSelectFrequence(bloc)) return true;
-    const lienPoso = feuilles('Poso', bloc)[0]
-      || [...bloc.querySelectorAll('a, span, button, [onclick]')].find((e) => estVisible(e) && /^Poso$/i.test(propre(e.textContent)));
-    if (!lienPoso) return false;
-    cliquable(lienPoso).click();
-    await pause(120);
-    await attendreServeurLibre(4000);
-    // Après postback ASP.NET, le bloc peut avoir été recréé dans le DOM -> récupère le dernier bloc
-    const ok = await attendre(() => {
-      const cible = bloc.isConnected ? bloc : blocsMedicaments().slice(-1)[0];
-      return cible && trouverSelectFrequence(cible) ? cible : null;
-    }, 4500);
-    return ok || false;
+  function trouverLienPoso(bloc) {
+    return feuilles('Poso', bloc).find((e) => estVisible(e))
+      || [...bloc.querySelectorAll('a, span, button, td, [onclick]')].find((e) => estVisible(e) && /^Poso$/i.test(propre(e.textContent)))
+      || null;
+  }
+
+  async function basculerEnModePosoFrequence(blocInit) {
+    let bloc = blocInit?.isConnected && estVisible(blocInit) ? blocInit : blocsMedicaments().slice(-1)[0];
+    if (!bloc) return null;
+    if (trouverSelectFrequence(bloc)) return bloc;
+
+    for (let essai = 0; essai < 2; essai++) {
+      bloc = bloc?.isConnected && estVisible(bloc) ? bloc : blocsMedicaments().slice(-1)[0];
+      if (!bloc) return null;
+      if (trouverSelectFrequence(bloc)) return bloc;
+      const lienPoso = trouverLienPoso(bloc);
+      if (!lienPoso) return null;
+      const cibleClic = lienPoso.tagName === 'A' || lienPoso.hasAttribute('onclick') ? lienPoso : cliquable(lienPoso);
+      cibleClic.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      cibleClic.click();
+      cibleClic.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      await pause(160);
+      await attendreServeurLibre(4500);
+      const ok = await attendre(() => {
+        const c = bloc.isConnected && estVisible(bloc) ? bloc : blocsMedicaments().slice(-1)[0];
+        return c && trouverSelectFrequence(c) ? c : null;
+      }, 2800);
+      if (ok) return ok;
+    }
+    return null;
+  }
+
+  function remplirMatinMidiSoirRepli(bloc, qte, freq) {
+    let zone = feuilles('Matin', bloc).find((e) => estVisible(e));
+    while (zone && zone !== bloc && zone.querySelectorAll('input').length < 5) zone = zone.parentElement;
+    if (!zone) return false;
+    const cases = [...zone.querySelectorAll('input[type=text], input:not([type]), input[type=number]')].filter((i) => estVisible(i)).slice(0, 5);
+    if (cases.length < 3) return false;
+    const f = simple(freq || '');
+    let schema = [qte, '', qte, '', '']; // défaut : 2 prises (Matin + Soir)
+    if (/toutes les 6 heures|4\s*prises/.test(f)) schema = [qte, qte, qte, qte, ''];
+    else if (/toutes les 8 heures|3\s*prises/.test(f)) schema = [qte, qte, qte, '', ''];
+    else if (/toutes les 12 heures|2\s*prises/.test(f)) schema = [qte, '', qte, '', ''];
+    else if (/par jour|24 heures|une seule prise|tous les 2 jours|matin/.test(f)) schema = [qte, '', '', '', ''];
+    let rempli = false;
+    schema.forEach((v, i) => {
+      if (v && cases[i]) { setValueComplet(cases[i], v); rempli = true; }
+    });
+    return rempli;
   }
 
   async function remplirBlocModePoso(blocInit, med) {
-    const resMode = await basculerEnModePosoFrequence(blocInit);
-    const bloc = (resMode && resMode instanceof Element) ? resMode : (blocInit.isConnected ? blocInit : blocsMedicaments().slice(-1)[0]);
-    if (!bloc) return false;
+    await attendreServeurLibre(4500);
+    let bloc = blocInit?.isConnected && estVisible(blocInit) ? blocInit : blocsMedicaments().slice(-1)[0];
+    if (!bloc) return { ok: false, raison: 'Bloc médicament introuvable' };
 
-    const selFreq = trouverSelectFrequence(bloc);
     const titreBloc = propre(bloc.querySelector('a, [style*="green"], span')?.textContent || '');
 
-    // 0. Si posologie au poids (ex. 80 mg/kg/j), calcule la quantité + choisit l'unité (dose-poids / mL / cuillère-mesure / cp)
+    // 0. Calcule quantité + unité avant toute saisie (et change l'unité EN PREMIER au cas où Vidal fasse un postback sur le <select> unité)
     let qteFinale = med.qte || '1';
     let uniteFinale = med.unite || '';
     let noteAuto = '';
     if (med.doseMgKg) {
-      const selectsUnite = [...bloc.querySelectorAll('select')].filter((s) => s !== selFreq);
-      const aDosePoids = med.unite === 'dose-poids' && selectsUnite.some((s) => [...s.options].some((o) => /dose[\s-]*poids/i.test(propre(o.text))));
+      const selFreqTemp = trouverSelectFrequence(bloc);
+      const selectsUnite = [...bloc.querySelectorAll('select')].filter((s) => estVisible(s) && s !== selFreqTemp);
+      const aDosePoids = med.unite === 'dose-poids' && selectsUnite.some((s) => [...s.options].some((o) => /dose[\s-]*poids|pipette|grad/i.test(propre(o.text))));
       const poids = lirePoidsSomelog();
       const calc = calculerDoseAuPoids(med, titreBloc, poids);
       if (aDosePoids) {
-        // Ex. Augmentin pédiatrique (100 mg/12,5 mg/ml) : 1 dose-poids × 3/j = 80 mg/kg/j
         qteFinale = '1';
         uniteFinale = 'dose-poids';
         if (calc) noteAuto = calc.note;
       } else if (calc) {
         noteAuto = calc.note;
         if (calc.ml) {
-          const aMl = selectsUnite.some((s) => [...s.options].some((o) => /^ml$|millilitre/i.test(propre(o.text))));
-          const aCm = selectsUnite.some((s) => [...s.options].some((o) => /cuill[eè]re/i.test(propre(o.text))));
+          const aMl = selectsUnite.some((s) => [...s.options].some((o) => /^(?:ml|millilitres?)\b|millilitre/i.test(propre(o.text))));
+          const aCm = selectsUnite.some((s) => [...s.options].some((o) => /cuill?[eè]?r|c\.?\s*mes/i.test(propre(o.text))));
+          const aMg = selectsUnite.some((s) => [...s.options].some((o) => /^mg$|milligramme/i.test(propre(o.text))));
           if (aMl) {
             qteFinale = String(calc.ml).replace('.', ',');
             uniteFinale = 'ml';
           } else if (aCm) {
             qteFinale = String(calc.cm).replace('.', ',');
             uniteFinale = 'cuillère';
+          } else if (aMg && calc.mgParPrise) {
+            qteFinale = String(calc.mgParPrise);
+            uniteFinale = 'milligramme';
           } else {
             qteFinale = String(calc.ml).replace('.', ',');
           }
@@ -1799,41 +1840,69 @@
       }
     }
 
-    // 1. Quantité (case juste à côté du lien bleu « Poso » et avant le <select> Fréquence...)
-    if (selFreq && qteFinale) {
-      const SEL_INP_QTE = 'input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit])';
-      let row = selFreq.parentElement;
-      while (row && row !== bloc && !row.querySelector(SEL_INP_QTE)) row = row.parentElement;
-      const inpQte = row?.querySelector(SEL_INP_QTE);
-      if (inpQte && estVisible(inpQte)) setValueComplet(inpQte, qteFinale);
-    }
-
-    // 2. Menu « Fréquence... » (Toutes les 6 heures, Toutes les 8 heures, Toutes les 12 heures, Par jour…)
-    if (selFreq && med.frequence) {
-      const cible = simple(med.frequence);
-      const opt = [...selFreq.options].find((o) => simple(o.text) === cible)
-        || [...selFreq.options].find((o) => simple(o.text).includes(cible));
-      if (opt) setValueComplet(selFreq, opt.value);
-    }
-
-    // 3. Unité de prise éventuelle (ex. dose-poids, mL, cuillère-mesure)
+    // 1. Unité de prise en premier (ex. millilitre / cuillère-mesure / dose-poids) + attente éventuel postback Vidal
     if (uniteFinale) {
       const reU = uniteFinale === 'ml'
-        ? /^ml$|millilitre/i
-        : new RegExp(uniteFinale.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[- ]/g, '.?'), 'i');
-      for (const s of bloc.querySelectorAll('select')) {
-        if (s === selFreq) continue;
+        ? /^(?:ml|millilitres?)\b|millilitre/i
+        : uniteFinale === 'cuillère'
+          ? /cuill?[eè]?r|c\.?\s*mes/i
+          : uniteFinale === 'dose-poids'
+            ? /dose[\s-]*poids|pipette|grad/i
+            : new RegExp(uniteFinale.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[- ]/g, '.?'), 'i');
+      const selFreqAvant = trouverSelectFrequence(bloc);
+      for (const s of [...bloc.querySelectorAll('select')].filter((x) => estVisible(x) && x !== selFreqAvant)) {
         const o = [...s.options].find((x) => reU.test(propre(x.text)));
-        if (o) { setValueComplet(s, o.value); break; }
+        if (o) {
+          if (s.value !== o.value) {
+            setValueComplet(s, o.value);
+            await pause(120);
+            await attendreServeurLibre(3500);
+          }
+          break;
+        }
       }
+      bloc = bloc.isConnected && estVisible(bloc) ? bloc : blocsMedicaments().slice(-1)[0];
+      if (!bloc) return { ok: false, raison: 'Bloc perdu après changement d’unité' };
     }
 
-    // 4. Durée (ex. « 7 ») + unité durée (« Jour » / « Semaine » / « Mois ») + validation différée anti-blocage Vidal
-    let dZone = feuilles('Durée', bloc)[0];
+    // 2. Bascule en mode Poso / Fréquence (2 essais), sinon repli propre Matin/Midi/Soir
+    const resMode = await basculerEnModePosoFrequence(bloc);
+    bloc = (resMode && resMode instanceof Element && estVisible(resMode))
+      ? resMode
+      : (bloc.isConnected && estVisible(bloc) ? bloc : blocsMedicaments().slice(-1)[0]);
+    if (!bloc) return { ok: false, raison: 'Bloc perdu après bascule Poso' };
+
+    const selFreq = trouverSelectFrequence(bloc);
+    let posoRemplie = false;
+    if (selFreq) {
+      if (qteFinale) {
+        const SEL_INP_QTE = 'input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=button]):not([type=submit])';
+        let row = selFreq.parentElement;
+        while (row && row !== bloc && !row.querySelector(SEL_INP_QTE)) row = row.parentElement;
+        const inpQte = row ? [...row.querySelectorAll(SEL_INP_QTE)].find((i) => estVisible(i)) : null;
+        if (inpQte) {
+          setValueComplet(inpQte, qteFinale);
+          posoRemplie = Boolean(inpQte.value.trim());
+        }
+      }
+      if (med.frequence) {
+        const cible = simple(med.frequence);
+        const opt = [...selFreq.options].find((o) => simple(o.text) === cible)
+          || [...selFreq.options].find((o) => simple(o.text).includes(cible));
+        if (opt) setValueComplet(selFreq, opt.value);
+      }
+    } else if (qteFinale) {
+      posoRemplie = remplirMatinMidiSoirRepli(bloc, qteFinale, med.frequence);
+    }
+
+    // 3. Durée (ex. « 5 ») + unité durée (« Jour » / « Semaine » / « Mois ») + validation différée anti-blocage Vidal
+    let dZone = feuilles('Durée', bloc).find((e) => estVisible(e)) || feuilles('Durée', bloc)[0];
     while (dZone && dZone !== bloc && !dZone.querySelector('input')) dZone = dZone.parentElement;
-    const inpDuree = dZone?.querySelector('input[type=number], input[type=text], input:not([type])');
+    const inpDuree = dZone ? [...dZone.querySelectorAll('input[type=number], input[type=text], input:not([type])')].find((i) => estVisible(i)) : null;
+    let dureeRemplie = !med.duree;
     if (med.duree && inpDuree) {
       setValueComplet(inpDuree, med.duree);
+      dureeRemplie = Boolean(inpDuree.value.trim());
       setTimeout(() => {
         if (!inpDuree.isConnected) return;
         try { inpDuree.focus(); } catch { /* */ }
@@ -1846,21 +1915,25 @@
       }, 90);
     }
     if (med.uniteDuree && dZone) {
-      const selDur = [...dZone.querySelectorAll('select')].find((s) => [...s.options].some((o) => /^Jour$/i.test(propre(o.text))));
+      const selDur = [...dZone.querySelectorAll('select')].find((s) => estVisible(s) && [...s.options].some((o) => /^Jour$/i.test(propre(o.text))));
       if (selDur) {
         const oD = [...selDur.options].find((o) => simple(o.text) === simple(med.uniteDuree));
         if (oD && selDur.value !== oD.value) setValueComplet(selDur, oD.value);
       }
     }
 
-    // 5. Texte libre éventuel (consigne dictée + transparence calcul mg/kg)
+    // 4. Texte libre éventuel (consigne dictée + transparence calcul mg/kg)
     const texteComplet = [med.texte, noteAuto].filter(Boolean).join(' — ');
     if (texteComplet) {
       const taLibre = texteLibreBloc(bloc);
       if (taLibre && !taLibre.value.includes(texteComplet)) setValueComplet(taLibre, texteComplet);
     }
 
-    return true;
+    return {
+      ok: posoRemplie || dureeRemplie,
+      mode: selFreq ? 'poso' : 'matin-soir',
+      raison: !posoRemplie && !dureeRemplie ? 'Champs posologie non remplis dans Vidal' : '',
+    };
   }
 
   let fileEnCours = false;
@@ -1969,8 +2042,17 @@
 
     item.msg = 'Remplissage Poso + Fréquence…';
     rendreUI();
-    await pause(90);
-    await remplirBlocModePoso(bloc, item.med);
+    await pause(150);
+    await attendreServeurLibre(4500);
+    const resRempl = await remplirBlocModePoso(bloc, item.med);
+
+    if (!resRempl?.ok) {
+      item.statut = 'erreur';
+      item.msg = `${resRempl?.raison || 'Poso non remplie'} — clique ↻ pour réessayer`;
+      if (panneauEl) panneauEl.hidden = false;
+      rendreUI();
+      return false;
+    }
 
     item.statut = 'ok';
     item.msg = conflit ? `Prescrit ✓ (Info : ${conflit})` : (item.med.protocole ? `${item.med.protocole} ✓` : 'Prescrit ✓');
@@ -2290,6 +2372,31 @@ ORDONNANCE :
           prescrireUnItem(it).finally(() => { fileEnCours = false; rendreUI(); });
         };
         box.append(bOne);
+      }
+      if (blocsMedicaments().length > 0 && !it.med.pasDatb) {
+        const bPoso = Object.assign(document.createElement('button'), { type: 'button', className: 'bo-mini', textContent: '↻' });
+        bPoso.title = 'Ré-appliquer la posologie sur le dernier médicament ouvert dans Vidal';
+        bPoso.disabled = fileEnCours;
+        bPoso.onclick = async () => {
+          const b = blocsMedicaments().slice(-1)[0];
+          if (!b) return;
+          fileEnCours = true;
+          rendreUI();
+          try {
+            const r = await remplirBlocModePoso(b, it.med);
+            if (r?.ok) {
+              it.statut = 'ok';
+              it.msg = it.med.protocole ? `${it.med.protocole} ✓` : 'Posologie remplie ✓';
+            } else {
+              it.statut = 'erreur';
+              it.msg = r?.raison || 'Poso non remplie';
+            }
+          } finally {
+            fileEnCours = false;
+            rendreUI();
+          }
+        };
+        box.append(bPoso);
       }
       listEl.append(box);
     }
