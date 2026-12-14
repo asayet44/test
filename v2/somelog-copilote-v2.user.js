@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.52
+// @version      2.53
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.52';
+  const VERSION_COPILOTE = '2.53';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1779,7 +1779,7 @@
     forceManuel: false,
     dernierNomFile: '',
     bilan: null,
-    derniereObserv: { dossierId: '', texte: '' },
+    derniereObserv: { dossierId: '', medecin: '', date: '', motif: '', texte: '' },
     statut: '',
     autoOuvertSig: '',
     filtreFile: 'tous',
@@ -2557,6 +2557,74 @@
     return wrap;
   }
 
+  const RE_TECH_MICROBIO = /^(?:Technique\b|Ensemencement\b|Chaine\s+UN\b|Selon\s+les\s+recommandations|La\s+recherche\s+de\s+[\w,\s]+n['’]est\s+effectu[eé]e|M[eé]thode\s+Bruker|SPECTROM[EÉ]TRIE|Interpr[eé]tation\s*$|Absence\s+d['’]argument\s+en\s+faveur\s+d['’]une\s+infection,\s+[àa]\s+confronter)/i;
+
+  function parserLigneQualitativeMicrobio(l) {
+    // Répare les collages APICRYPT type « toxine BAbsence » → « toxine B : Absence »
+    const clean = propre(l)
+      .replace(/([a-zA-Z0-9)])(Absence|Pr[eé]sence|Positif|Positive|N[eé]gatif|N[eé]gative|St[eé]rile)\b/g, '$1 : $2')
+      .replace(/^\*\s*/, '')
+      .replace(/\s+Couleur\s*:$/i, '');
+
+    // 1. « Label : Absence / Négatif / Stérile / Positif / Présence / Non détecté »
+    const mCol = clean.match(/^(.{2,75}?)\s*:\s*(Absence|N[eé]gatif|N[eé]gative|Non\s+d[eé]tect[eé]e?|Ind[eé]tectable|St[eé]rile|Positif|Positive|Pr[eé]sence|D[eé]tect[eé]e?)(?:\b.*)?$/i);
+    if (mCol) {
+      let nom = propre(mCol[1]).replace(/^G[eé]nome\s+pouvant\s+coder\s+pour\s+la\s+/i, 'C. difficile · ');
+      const val = propre(mCol[2]);
+      const estNeg = /^(?:absence|n[eé]gati|non\s+d[eé]tect|ind[eé]tect|st[eé]rile)/i.test(val);
+      return { nom, val: val.charAt(0).toUpperCase() + val.slice(1).toLowerCase(), estNeg, estPos: !estNeg };
+    }
+    // 2. « Absence [de] Label » (ex. « Absence EIEC / Shigelle », « Absence Vibrio », « Absence Levures : »)
+    const mAbs = clean.match(/^Absence(?:\s+d[e'’])?\s+(.{2,65}?)\s*:?$/i);
+    if (mAbs && !/^(?:d['’]argument|de\s+germe)/i.test(mAbs[1])) {
+      return { nom: propre(mAbs[1]), val: 'Absence', estNeg: true, estPos: false };
+    }
+    // 3. « Présence [de] Label »
+    const mPres = clean.match(/^Pr[eé]sence(?:\s+d[e'’])?\s+(.{2,65}?)\s*:?$/i);
+    if (mPres) {
+      const estCell = /\b(?:leucocytes?|h[eé]maties?|cellules?|mucus|cristaux|flore)\b/i.test(mPres[1]);
+      return { nom: propre(mPres[1]), val: 'Présence', estNeg: false, estPos: !estCell };
+    }
+    // 4. Ligne clé/valeur courte (ex. « Aspect : Selles liquides », « Nature du prélèvement : Selles »)
+    const mKv = clean.match(/^(Aspect|Couleur|Consistance|Nature\s+du\s+pr[eé]l[eè]vement|Voyage\s+[àa]\s+l['’][eé]tranger|Type\s+de\s+cas|Mode\s+de\s+recueil|Signes\s+Urinaires|Allergie[^\n:]{0,25})\s*:\s*(.{1,80})$/i);
+    if (mKv) {
+      const v = propre(mKv[2]).replace(/^\*\s*/, '');
+      if (/^Non\s+communiqu[eé]$/i.test(v)) return { ignore: true };
+      return { nom: propre(mKv[1]), val: v, estNeg: false, estPos: false, info: true };
+    }
+    return null;
+  }
+
+  function creerTableauQualitatif(items) {
+    const tbl = document.createElement('table');
+    tbl.className = 'cp-bio-tbl';
+    const tbody = document.createElement('tbody');
+    for (const it of items) {
+      const tr = document.createElement('tr');
+      if (it.estPos) tr.className = 'anormal';
+      const tdNom = document.createElement('td');
+      tdNom.className = 'c-nom';
+      tdNom.textContent = it.nom;
+      const tdVal = document.createElement('td');
+      tdVal.className = 'c-val';
+      tdVal.style.textAlign = 'right';
+      const pill = document.createElement('span');
+      pill.textContent = it.val;
+      if (it.estPos) {
+        pill.style.cssText = 'display:inline-block;padding:1px 7px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-weight:800;font-size:11px';
+      } else if (it.estNeg) {
+        pill.style.cssText = 'display:inline-block;padding:1px 7px;border-radius:999px;background:#dcfce7;color:#15803d;font-weight:700;font-size:11px';
+      } else {
+        pill.style.cssText = 'color:#334155;font-weight:600;font-size:11.5px';
+      }
+      tdVal.append(pill);
+      tr.append(tdNom, tdVal);
+      tbody.append(tr);
+    }
+    tbl.append(tbody);
+    return tbl;
+  }
+
   function construireVueBilanComplet(b) {
     if (b.estImagerie && b.imagerie) return construireVueImagerie(b.imagerie);
     const wrap = document.createElement('div');
@@ -2642,13 +2710,63 @@
       const mesures = sec.lignes.filter((x) => x.kind === 'mesure');
       const textes = sec.lignes.filter((x) => x.kind === 'texte');
       if (mesures.length) box.append(creerTableauMesures(mesures, false));
+
+      const estSecMicro = b.microbio || /MICROBIOLOGIE|BACT[EÉ]RIOLOGIE|COPROCULTURE|PARASITOLOGIE|VIROLOGIE|MYCOLOGIE|SELLES|ECBU|URINES|PCR/i.test(sec.titre);
+      const qualItems = [];
+      const techLignes = [];
+      const flushQual = () => {
+        if (!qualItems.length) return;
+        box.append(creerTableauQualitatif(qualItems.splice(0, qualItems.length)));
+      };
+
       for (const tx of textes) {
+        if (tx.estAtbR) {
+          flushQual();
+          const p = document.createElement('div');
+          p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626';
+          p.textContent = tx.texte;
+          box.append(p);
+          continue;
+        }
+        if (estSecMicro && !tx.estAtbS) {
+          if (RE_TECH_MICROBIO.test(tx.texte)) {
+            techLignes.push(tx.texte);
+            continue;
+          }
+          const q = parserLigneQualitativeMicrobio(tx.texte);
+          if (q) {
+            if (!q.ignore) qualItems.push(q);
+            continue;
+          }
+          // Sous-titres majeurs (ex. « EXAMEN MACROSCOPIQUE », « RECHERCHE directe de... »)
+          if (/^(?:BACT[EÉ]RIOLOGIE|EXAMEN\s+MACROSCOPIQUE|CYTOLOGIE\s+URINAIRE|CULTURE$|RECHERCHE\s+directe|PARASITOLOGIE)/i.test(tx.texte)) {
+            flushQual();
+            const sub = document.createElement('div');
+            sub.style.cssText = 'padding:4px 8px;margin-top:2px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:10.5px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em';
+            sub.textContent = tx.texte.replace(/\s+par\s+Biologie\s+mol[eé]culaire\s*\(PCR\)/i, ' (PCR)');
+            box.append(sub);
+            continue;
+          }
+        }
+        flushQual();
         const p = document.createElement('div');
-        // En antibiogramme : uniquement les résistances (R) en rouge ; le reste reste neutre pour sauter aux yeux
-        p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;'
-          + (tx.estAtbR ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626' : 'color:#334155');
-        p.textContent = tx.texte;
+        p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;color:#334155';
+        p.textContent = tx.texte.replace(/^\*\s*/, '').replace(/\s+Couleur\s*:$/i, '');
         box.append(p);
+      }
+      flushQual();
+
+      if (techLignes.length) {
+        const det = document.createElement('details');
+        det.style.cssText = 'margin:4px 6px 6px;padding:3px 7px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:10.5px;color:#64748b';
+        const sum = document.createElement('summary');
+        sum.textContent = `Détails techniques / Rémic (${techLignes.length})`;
+        sum.style.cssText = 'cursor:pointer;font-weight:600;color:#64748b';
+        det.append(sum);
+        for (const tl of techLignes) {
+          det.append(Object.assign(document.createElement('div'), { textContent: tl, style: 'margin-top:3px;line-height:1.35' }));
+        }
+        box.append(det);
       }
       wrap.append(box);
     }
@@ -2876,6 +2994,32 @@
     return b.nbMesures >= 2;
   }
 
+  function parserResumeObservTexte(brut) {
+    const t = propre(reparerMojibakeUtf8(brut));
+    let medecin = '';
+    let date = '';
+    let motif = '';
+    let corps = t;
+
+    // Format Somelog Observ : « Prénom NOM  Motif  13 déc. 2026 18:37  Corps de l'observ... »
+    const mDate = t.match(/\b(\d{1,2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)[a-zà-ÿ.]*\s+\d{4}(?:\s+\d{1,2}:\d{2})?)\b/i);
+    if (mDate) {
+      date = propre(mDate[1]);
+      const avant = propre(t.slice(0, mDate.index));
+      corps = propre(t.slice(mDate.index + mDate[0].length)).replace(/^[·:\-\s]+/, '');
+      // Extrait « Prénom NOM » (ex. « Augustin BORDIER » ou « Dr Jean-Luc DUPONT ») au début de avant
+      const mMed = avant.match(/^(?:Dr\.?\s+)?([A-ZÀ-Ÿ][a-zà-ÿ'-]+(?:\s+[A-ZÀ-Ÿ][a-zà-ÿ'-]+)?\s+[A-ZÀ-Ÿ]{2,}(?:[\s-][A-ZÀ-Ÿ]{2,})?)\b(.*)$/);
+      if (mMed) {
+        medecin = propre(mMed[1]);
+        motif = propre(mMed[2]).replace(/^[·:\-\s]+/, '');
+      } else {
+        motif = avant;
+      }
+    }
+    if (corps.length > 520) corps = `${corps.slice(0, 517)}…`;
+    return { medecin, date, motif, texte: corps || t.slice(0, 420) };
+  }
+
   function lireResumeObservDansDom() {
     const dossierId = dossierActifIdRegul();
     if (!dossierId) return null;
@@ -2894,14 +3038,14 @@
       if (r.top < topMenus - 2) continue;
       if (el.children.length > 4) continue;
       const t = propre(el.innerText || el.textContent);
-      if (t.length < 18 || t.length > 900) continue;
+      if (t.length < 10 || t.length > 1200) continue;
       if (/^(?:Supprimer|Imprimer|Fermer|Valider|Annuler)\b/i.test(t)) continue;
       if (!morceaux.some((m) => m.includes(t) || t.includes(m))) morceaux.push(t);
     }
-    const brut = propre(morceaux.join(' · '));
+    const brut = propre(morceaux.join(' '));
     if (!brut || brut.length < 18) return null;
-    const extrait = brut.length > 320 ? `${brut.slice(0, 317)}…` : brut;
-    regulEtat.derniereObserv = { dossierId, texte: extrait };
+    const parsed = parserResumeObservTexte(brut);
+    regulEtat.derniereObserv = { dossierId, ...parsed };
     return regulEtat.derniereObserv;
   }
 
@@ -3642,7 +3786,7 @@
     const infos = lireInfosRegulFiche();
     const dossierIdCourant = dossierActifIdRegul();
     if (dossierIdCourant && regulEtat.derniereObserv.dossierId !== dossierIdCourant) {
-      regulEtat.derniereObserv = { dossierId: dossierIdCourant, texte: '' };
+      regulEtat.derniereObserv = { dossierId: dossierIdCourant, medecin: '', date: '', motif: '', texte: '' };
     }
     lireResumeObservDansDom();
     const bilanLive = analyserBilanDansPage();
@@ -3652,13 +3796,14 @@
       if (bilanLive.estEcbu && infos.nom && !lireTagRegul(infos.nom)) sauverTagRegul(infos.nom, 'ECBU');
     }
     const tagActuel = infos.nom ? (lireTagRegul(infos.nom)?.tag || '') : '';
-    const obsTxt = regulEtat.derniereObserv.dossierId === dossierIdCourant ? regulEtat.derniereObserv.texte : '';
+    const obsObj = regulEtat.derniereObserv.dossierId === dossierIdCourant ? regulEtat.derniereObserv : null;
+    const obsTxt = obsObj?.texte || '';
     const cle = JSON.stringify({
       mode: 'regul',
       serveurBloque,
       reglagesOuverts,
       infos,
-      obsTxt,
+      obs: obsObj ? { m: obsObj.medecin, d: obsObj.date, mo: obsObj.motif, t: obsObj.texte } : null,
       tagActuel,
       statut: regulEtat.statut,
       bilan: regulEtat.bilan ? { pdfSeul: regulEtat.bilan.pdfSeul, estEcbu: regulEtat.bilan.estEcbu, estImagerie: regulEtat.bilan.estImagerie, sig: regulEtat.bilan.sig || '' } : null,
@@ -3719,9 +3864,26 @@
     headObs.append(bLireObs);
     boxObs.append(headObs);
     if (obsTxt) {
+      if (obsObj.medecin || obsObj.date) {
+        const lMed = document.createElement('div');
+        lMed.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:11px';
+        if (obsObj.medecin) {
+          lMed.append(Object.assign(document.createElement('span'), { textContent: `Dr ${obsObj.medecin}`, style: 'font-weight:700;color:#0f172a' }));
+        }
+        if (obsObj.date) {
+          lMed.append(Object.assign(document.createElement('span'), { textContent: obsObj.date, style: 'font-size:10px;color:#64748b;white-space:nowrap' }));
+        }
+        boxObs.append(lMed);
+      }
+      if (obsObj.motif) {
+        boxObs.append(Object.assign(document.createElement('div'), {
+          textContent: obsObj.motif,
+          style: 'font-size:11px;font-weight:700;color:#1d4ed8;background:#eff6ff;padding:2px 6px;border-radius:4px;line-height:1.3',
+        }));
+      }
       boxObs.append(Object.assign(document.createElement('div'), {
         textContent: obsTxt,
-        style: 'font-size:11px;color:#1e293b;line-height:1.35;max-height:76px;overflow-y:auto',
+        style: 'font-size:11.5px;color:#1e293b;line-height:1.45;max-height:110px;overflow-y:auto;padding-top:2px',
       }));
     } else {
       boxObs.append(Object.assign(document.createElement('div'), {
