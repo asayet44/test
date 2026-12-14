@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.43
+// @version      2.44
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.43';
+  const VERSION_COPILOTE = '2.44';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -2263,6 +2263,35 @@
       ecbu = { leuco: nettoyerApicrypt(leuco), hemat: nettoyerApicrypt(hemat), germes, atbS: atbS.slice(0, 8), atbR: atbR.slice(0, 6) };
     }
 
+    // Synthèse microbiologie / coproculture / parasitologie / PCR pour l'encadré Essentiels
+    let microbio = null;
+    const estMicrobio = estEcbu || /\b(?:COPROCULTURE|PARASITOLOGIE|BACT[EÉ]RIOLOGIE|MICROBIOLOGIE|VIROLOGIE|MYCOLOGIE|CULTURE|GERME|SALMONELL|SHIGELL|CAMPYLOBACTER|YERSINIA|ROTAVIRUS|AD[EÉ]NOVIRUS|NOROVIRUS|CLOSTRIDI|PARASITE|PCR\b|PR[EÉ]L[EÈ]VEMENT)/i.test(texte);
+    if (estMicrobio) {
+      const reNeg = /\b(?:absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|non\s+d[eé]tect[eé]e?|ind[eé]tectable|culture\s+st[eé]rile|st[eé]rile|pas\s+de\s+germe|flore\s+(?:commensale|normale|habituelle|saprophyte|polymorphe))\b/i;
+      const reBoiler = /\b(?:m[eé]thode|technique|milieu|g[eé]lose|automate|spectrom[eé]trie|maldi|cofrac|accr[eé]dit|interpr[eé]tation|recommandation|commentaire|si\s+positif|en\s+cas\s+de|permettant|sensibilit[eé]|sp[eé]cificit[eé]|seuil|contr[oô]le|recueil|conservation|transport)\b/i;
+      const rePatho = /\b(Salmonella(?:\s+spp\.?)?|Shigella(?:\s+spp\.?)?|Campylobacter(?:\s+[a-z]+)?|Yersinia(?:\s+[a-z]+)?|Clostridi(?:oides|um)\s+difficile|Escherichia\s+coli|E\.\s*coli|Klebsiella(?:\s+[a-z]+)?|Proteus(?:\s+[a-z]+)?|Enterococcus(?:\s+[a-z]+)?|Enterobacter(?:\s+[a-z]+)?|Pseudomonas(?:\s+[a-z]+)?|Staphylococcus(?:\s+[a-z]+)?|Streptococcus(?:\s+[a-z]+)?|Candida(?:\s+[a-z]+)?|Giardia(?:\s+[a-z]+)?|Cryptosporidium|Entamoeba|Blastocystis|Rotavirus|Norovirus|Ad[eé]novirus|Astrovirus|Sapovirus|SARS-CoV-2|Grippe\s*[AB]?|Influenza|VRS|Chlamydia|Neisseria|Mycoplasma|Bordetella|Helicobacter\s+pylori)\b/i;
+      const reCellules = /\b(?:leucocytes?|h[eé]maties?|cellules?\s+[eé]pith|mucus|cristaux|fibres|amidon|flore)\b/i;
+      let nbNeg = 0;
+      const germesPos = [];
+      for (const l of lignesPropres) {
+        if (reBoiler.test(l) || l.length > 140) continue;
+        if (reNeg.test(l)) { nbNeg++; continue; }
+        const estIntitule = /^(?:recherche|culture|d[eé]pistage|examen)\b/i.test(l);
+        const estMarqueurPos = /\b(?:positif|positive|d[eé]tect[eé]e?|pr[eé]sence\s+d[e'’])\b|>=?\s*10|UFC/i.test(l);
+        const mPatho = l.match(rePatho);
+        if (mPatho && (!estIntitule || estMarqueurPos)) {
+          const g = propre(mPatho[1]);
+          if (!germesPos.some((x) => simple(x) === simple(g))) germesPos.push(g);
+        } else if (estMarqueurPos && !reCellules.test(l)) {
+          const cleanPos = propre(l);
+          if (!germesPos.some((x) => simple(x) === simple(cleanPos))) germesPos.push(cleanPos);
+        }
+      }
+      if (germesPos.length > 0 || nbNeg > 0) {
+        microbio = { positif: germesPos.length > 0, germes: germesPos.slice(0, 6) };
+      }
+    }
+
     return {
       present: true,
       pdfSeul: false,
@@ -2278,7 +2307,8 @@
       anomaliesMineures: anomaliesMineures.slice(0, 6),
       sections,
       ecbu,
-      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}`,
+      microbio,
+      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}|${microbio ? (microbio.positif ? microbio.germes.join(',') : 'NEG') : ''}`,
     };
   }
 
@@ -2378,11 +2408,22 @@
     if (b.estImagerie && b.imagerie) return construireVueImagerie(b.imagerie);
     const wrap = document.createElement('div');
     wrap.className = 'cp-bio-complet';
-    if (b.essentiels.length) {
+    if (b.essentiels.length || b.microbio) {
       const secEss = document.createElement('div');
       secEss.className = 'cp-bio-sec';
       secEss.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h ess', textContent: 'Essentiels' }));
-      secEss.append(creerTableauMesures(b.essentiels, false));
+      if (b.microbio) {
+        const resM = document.createElement('div');
+        if (b.microbio.positif) {
+          resM.style.cssText = 'padding:7px 10px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;font-weight:700;font-size:12.5px;line-height:1.4';
+          resM.textContent = `GERME POSITIF : ${b.microbio.germes.join(' · ')}`;
+        } else {
+          resM.style.cssText = 'padding:7px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:800;font-size:12.5px;line-height:1.4';
+          resM.textContent = 'ABSENCE DE GERME';
+        }
+        secEss.append(resM);
+      }
+      if (b.essentiels.length) secEss.append(creerTableauMesures(b.essentiels, false));
       wrap.append(secEss);
     }
     if (b.estEcbu && b.ecbu) {
@@ -2408,15 +2449,8 @@
       if (mesures.length) box.append(creerTableauMesures(mesures, false));
       for (const tx of textes) {
         const p = document.createElement('div');
-        const estNeg = /\b(?:non\s+d[eé]tect[eé]e?|ind[eé]tectable|absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|st[eé]rile|pas\s+de\s+germe)\b/i.test(tx.texte);
-        const estPos = !tx.estAtbS && !tx.estAtbR && !estNeg
-          && /\b(?:positif|positive|pr[eé]sence(?:\s+d[e'’])?|d[eé]tect[eé]e?|anormal|isol[eé]e?|identifi[eé]e?)\b/i.test(tx.texte);
-        p.style.cssText = 'padding:4px 8px;font-size:12px;line-height:1.4;border-radius:4px;'
-          + ((tx.estAtbR || estPos)
-            ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626'
-            : (tx.estAtbS || estNeg)
-              ? 'color:#15803d;font-weight:700;background:#f0fdf4;border-left:3px solid #16a34a'
-              : 'color:#334155');
+        p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;'
+          + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : tx.estAtbR ? 'color:#b91c1c;font-weight:600;background:#fef2f2' : 'color:#334155');
         p.textContent = tx.texte;
         box.append(p);
       }
@@ -2432,13 +2466,7 @@
       const lignes = b.lignesPropres?.length ? b.lignesPropres : ['Ce document est principalement dans la pièce jointe PDF (clique sur PDF pour l’ouvrir).'];
       for (const l of lignes) {
         const p = document.createElement('div');
-        const estNeg = /\b(?:non\s+d[eé]tect[eé]e?|ind[eé]tectable|absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|st[eé]rile|pas\s+de\s+germe)\b/i.test(l);
-        const estFlag = !estNeg && (/\s\*\s*[<>]?\s*\d|\*\s*[<>]?\s*\d|\b(?:anormal|positif|positive|pr[eé]sence(?:\s+d[e'’])?|d[eé]tect[eé]e?|[eé]lev[eé]e?|diminu[eé]e?)\b/i.test(l));
-        p.style.cssText = estFlag
-          ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626;padding:3px 7px;border-radius:4px'
-          : estNeg
-            ? 'color:#15803d;font-weight:700;background:#f0fdf4;border-left:3px solid #16a34a;padding:3px 7px;border-radius:4px'
-            : 'color:#1e293b';
+        p.style.cssText = 'color:#1e293b;line-height:1.4';
         p.textContent = l;
         body.append(p);
       }
