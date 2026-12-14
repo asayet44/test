@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.42
+// @version      2.43
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.42';
+  const VERSION_COPILOTE = '2.43';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -2408,9 +2408,15 @@
       if (mesures.length) box.append(creerTableauMesures(mesures, false));
       for (const tx of textes) {
         const p = document.createElement('div');
-        const estPos = !tx.estAtbS && !tx.estAtbR && !/\b(?:non\s+d[eé]tect[eé]|absence\s+de|n[eé]gatif|st[eé]rile)\b/i.test(tx.texte)
-          && /\b(?:positif|positive|pr[eé]sence\s+de|d[eé]tect[eé]e?|anormal)\b/i.test(tx.texte);
-        p.style.cssText = 'padding:3px 8px;font-size:12px;line-height:1.4;' + (tx.estAtbS ? 'color:#15803d;font-weight:700;background:#f0fdf4' : (tx.estAtbR || estPos) ? 'color:#b91c1c;font-weight:700;background:#fef2f2' : 'color:#334155');
+        const estNeg = /\b(?:non\s+d[eé]tect[eé]e?|ind[eé]tectable|absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|st[eé]rile|pas\s+de\s+germe)\b/i.test(tx.texte);
+        const estPos = !tx.estAtbS && !tx.estAtbR && !estNeg
+          && /\b(?:positif|positive|pr[eé]sence(?:\s+d[e'’])?|d[eé]tect[eé]e?|anormal|isol[eé]e?|identifi[eé]e?)\b/i.test(tx.texte);
+        p.style.cssText = 'padding:4px 8px;font-size:12px;line-height:1.4;border-radius:4px;'
+          + ((tx.estAtbR || estPos)
+            ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626'
+            : (tx.estAtbS || estNeg)
+              ? 'color:#15803d;font-weight:700;background:#f0fdf4;border-left:3px solid #16a34a'
+              : 'color:#334155');
         p.textContent = tx.texte;
         box.append(p);
       }
@@ -2426,8 +2432,13 @@
       const lignes = b.lignesPropres?.length ? b.lignesPropres : ['Ce document est principalement dans la pièce jointe PDF (clique sur PDF pour l’ouvrir).'];
       for (const l of lignes) {
         const p = document.createElement('div');
-        const estFlag = /\s\*\s*[<>]?\s*\d|\*\s*[<>]?\s*\d|\b(?:anormal|positif|élev[eé]e?|diminu[eé]e?)\b/i.test(l);
-        p.style.cssText = estFlag ? 'color:#b91c1c;font-weight:700;background:#fef2f2;padding:2px 5px;border-radius:4px' : 'color:#1e293b';
+        const estNeg = /\b(?:non\s+d[eé]tect[eé]e?|ind[eé]tectable|absence(?:\s+d[e'’])?|n[eé]gatif|n[eé]gative|st[eé]rile|pas\s+de\s+germe)\b/i.test(l);
+        const estFlag = !estNeg && (/\s\*\s*[<>]?\s*\d|\*\s*[<>]?\s*\d|\b(?:anormal|positif|positive|pr[eé]sence(?:\s+d[e'’])?|d[eé]tect[eé]e?|[eé]lev[eé]e?|diminu[eé]e?)\b/i.test(l));
+        p.style.cssText = estFlag
+          ? 'color:#b91c1c;font-weight:700;background:#fef2f2;border-left:3px solid #dc2626;padding:3px 7px;border-radius:4px'
+          : estNeg
+            ? 'color:#15803d;font-weight:700;background:#f0fdf4;border-left:3px solid #16a34a;padding:3px 7px;border-radius:4px'
+            : 'color:#1e293b';
         p.textContent = l;
         body.append(p);
       }
