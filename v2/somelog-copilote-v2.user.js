@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.35
+// @version      2.36
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -2702,8 +2702,29 @@
     return { btnOrange, btnVert, icones };
   }
 
+  function trouverBtnTransfertAttente() {
+    return [...document.querySelectorAll('td[name="iconeTranfertN1"], [id^="iconeTranfertN1_"]')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
+  }
+
+  function trouverBtnListeAttente() {
+    return [...document.querySelectorAll('td[name="iconeListe"], [id^="iconeListe_"]')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el)) || null;
+  }
+
+  function trouverBtnValiderAttente() {
+    const exact = [...document.querySelectorAll('td[name="iconeCMDN1"].iConeAttCompteRendu, [id^="iconeCMDN1_"].iConeAttCompteRendu')]
+      .find((el) => !estCopilote(el) && estVisibleEl(el));
+    if (exact) return exact;
+    return trouverBarreHautRegul().btnVert;
+  }
+
   function trouverChampCommentaireAttente() {
-    // Champ Commentaire gris tout en haut (sous la flèche orange), distinct du Commentaire EXAM/CAT (placeholder="Commentaire...")
+    // Sélecteur exact Somelog : <textarea id="txtCR_..." name="txtCR" class="cssCompteRenduTexte">
+    const exact = [...document.querySelectorAll('textarea[name="txtCR"], textarea.cssCompteRenduTexte, textarea[id^="txtCR_"]')]
+      .find((i) => !estCopilote(i) && estVisibleEl(i));
+    if (exact) return exact;
+    // Repli générique
     return [...document.querySelectorAll('textarea, input[type=text], input:not([type])')].find((i) => {
       if (estCopilote(i) || !estVisibleEl(i)) return false;
       if ((i.placeholder || '').startsWith('Commentaire')) return false;
@@ -2722,21 +2743,31 @@
     regulEtat.statut = `Remise en attente (${tag})…`;
     majUI(true);
 
-    // 1. Si le champ Commentaire de remise en attente n'est pas encore ouvert, clique la flèche courbe orange (barre du haut)
+    // 1. Ouvre la remise en liste : flèche Transfert (iconeTranfertN1) → LISTE (iconeListe) → Commentaire (txtCR)
     let champ = trouverChampCommentaireAttente();
     if (!champ) {
-      const { btnOrange } = trouverBarreHautRegul();
-      if (!btnOrange) {
-        regulEtat.statut = `Tag « ${tag} » mémorisé — clique la flèche orange en haut`;
-        return majUI(true);
+      let btnListe = trouverBtnListeAttente();
+      if (!btnListe) {
+        const btnTrans = trouverBtnTransfertAttente() || trouverBarreHautRegul().btnOrange;
+        if (!btnTrans) {
+          regulEtat.statut = `Tag « ${tag} » mémorisé — clique la flèche à droite de l'heure`;
+          return majUI(true);
+        }
+        btnTrans.click();
+        await attendreServeurLibre(true);
+        btnListe = await attendre(() => trouverBtnListeAttente(), 2500, 120);
       }
-      btnOrange.click();
-      await attendreServeurLibre(true);
-      champ = await attendre(() => trouverChampCommentaireAttente(), 2500, 120);
+      if (btnListe) {
+        btnListe.click();
+        await attendreServeurLibre(true);
+        champ = await attendre(() => trouverChampCommentaireAttente(), 2500, 120);
+      } else {
+        champ = await attendre(() => trouverChampCommentaireAttente(), 1200, 120);
+      }
     }
 
     if (!champ) {
-      regulEtat.statut = `Tag « ${tag} » mémorisé — remplis le commentaire puis coche verte`;
+      regulEtat.statut = `Tag « ${tag} » mémorisé — clique LISTE puis coche verte`;
       return majUI(true);
     }
 
@@ -2744,10 +2775,10 @@
     setValue(champ, motifFinal);
     await pause(180);
 
-    // 3. Clique la coche verte ✔ dans la barre du haut pour valider la remise en attente
-    const btnVert = await attendre(() => trouverBarreHautRegul().btnVert, 2000, 120);
+    // 3. Clique la coche verte à droite du logo téléphone (iconeCMDN1.iConeAttCompteRendu)
+    const btnVert = await attendre(() => trouverBtnValiderAttente(), 2500, 120);
     if (!btnVert) {
-      regulEtat.statut = `Motif « ${motifFinal} » saisi — clique la coche verte en haut`;
+      regulEtat.statut = `Motif « ${motifFinal} » saisi — clique la coche verte à droite du téléphone`;
       return majUI(true);
     }
     btnVert.click();
@@ -4927,13 +4958,10 @@
         fixerModeRegul(true, false);
       }
     }
-    // Si le médecin clique manuellement la flèche orange de remise en attente dans Somelog, ignore cette fiche en mode Auto Régul
-    if (autoRegulEtat.actif && barre5IconesRegul()) {
-      const { btnOrange } = trouverBarreHautRegul();
-      if (btnOrange && (btnOrange === e.target || btnOrange.contains(e.target))) {
-        const infosAtt = lireInfosRegulFiche();
-        if (infosAtt.nom) marquerFicheIgnoreeAutoRegul(infosAtt.nom);
-      }
+    // Si le médecin clique manuellement LISTE ou la coche verte de remise en attente dans Somelog, ignore cette fiche en mode Auto Régul
+    if (autoRegulEtat.actif && e.target.closest('td[name="iconeListe"], td[name="iconeCMDN1"].iConeAttCompteRendu')) {
+      const infosAtt = lireInfosRegulFiche();
+      if (infosAtt.nom) marquerFicheIgnoreeAutoRegul(infosAtt.nom);
     }
     const t = e.target.children.length === 0 ? propre(e.target.textContent) : '';
     if (['ATCD', 'EXAM', 'CAT'].includes(t)) {
