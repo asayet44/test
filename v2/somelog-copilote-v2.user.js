@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.44
+// @version      2.45
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.44';
+  const VERSION_COPILOTE = '2.45';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -770,6 +770,7 @@
   }
 
   async function cocherHospitNon() {
+    if (hospitEstCochee()) return true;
     const z = zoneHospit();
     if (!z) return false;
     const cible = boutonNon();
@@ -785,14 +786,14 @@
       }
     };
     cliquerCible(cible);
-    await pause(200);
+    await pause(60);
     // Si toujours pas détecté coché, tente aussi le clic sur le parent [onclick] ou le libellé « NON »
     if (!hospitEstCochee()) {
       const mot = elementsMot('NON', z)[0];
       const alt = mot && (mot.closest('[onclick], label, td') || mot);
       if (alt && alt !== cible) {
         alt.click();
-        await pause(200);
+        await pause(60);
       }
     }
     etat.hospitCochee = true;
@@ -974,7 +975,7 @@
         if (b) return b;
       }
       return null;
-    }, 4000);
+    }, 3500, 50);
     if (ok) cliquable(ok).click();
     return !!ok;
   }
@@ -2596,47 +2597,88 @@
     }
   }
 
-  async function cliquerIconeFiche(index) {
-    await attendreServeurLibre(false);
+  async function cliquerIconeFiche(index, rapide = false) {
+    if (serveurOccupe()) await attendreServeurLibre(false);
     const barre = barre5IconesRegul();
     if (!barre || !barre[index]) return false;
-    cliquable(barre[index]).click();
-    await attendreServeurLibre(true);
+    const cible = cliquable(barre[index]);
+    if (!cible.classList?.contains('btnMenuSelected')) {
+      cible.click();
+      if (rapide) {
+        await pause(90);
+        if (serveurOccupe()) await attendreServeurLibre(false);
+      } else {
+        await attendreServeurLibre(true);
+      }
+    }
     return true;
+  }
+
+  function parserDateFrCourte(txt) {
+    const m = (txt || '').match(/(\d{1,2})\s+(janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)[a-zà-ÿ.]*\s+(\d{4})/i);
+    if (!m) return 0;
+    const moisMap = { janv: 0, fevr: 1, mars: 2, avr: 3, mai: 4, juin: 5, juil: 6, aout: 7, sept: 8, oct: 9, nov: 10, dec: 11 };
+    const k = simple(m[2]).slice(0, 4);
+    const mois = moisMap[k] ?? moisMap[k.slice(0, 3)] ?? 0;
+    return new Date(parseInt(m[3], 10), mois, parseInt(m[1], 10)).getTime();
   }
 
   async function ouvrirDernierBilanRegul() {
     regulEtat.statut = 'Ouverture du bilan…';
     majUI(true);
-    if (!await cliquerIconeFiche(1)) {
+    const dossierId = dossierActifIdRegul();
+    if (!await cliquerIconeFiche(1, true)) {
       regulEtat.statut = 'Onglet pièces jointes introuvable';
-      return majUI(true);
+      majUI(true);
+      return null;
     }
-    const deja = analyserBilanDansPage();
-    if (deja && !deja.pdfSeul) {
-      regulEtat.bilan = deja;
-      appliquerVueLisibleDansCadre(deja);
-      regulEtat.statut = '';
-      return majUI(true);
+
+    // Attend l'apparition des pièces jointes (#divMAPC_<id> / table[id^="tblAPI_"])
+    const scopePj = () => (dossierId && document.getElementById(`divMAPC_${dossierId}`))
+      || document.getElementById('divMilieu') || document;
+    await attendre(() => {
+      const s = scopePj();
+      return s.querySelector('table[id^="tblAPI_"]:not([id$="_Upload"])') || s.querySelector('span.cssAPITexte1');
+    }, 3000, 60);
+
+    // Sélectionne la pièce jointe la plus récente par date (Somelog les trie déjà du plus récent en haut)
+    const tablesApi = [...scopePj().querySelectorAll('table[id^="tblAPI_"]:not([id$="_Upload"])')]
+      .filter((el) => !estCopilote(el) && estVisibleEl(el));
+    if (tablesApi.length) {
+      let cibleTbl = tablesApi[0];
+      let maxDate = parserDateFrCourte(cibleTbl.textContent);
+      for (const tbl of tablesApi.slice(1)) {
+        const d = parserDateFrCourte(tbl.textContent);
+        if (d > maxDate) { maxDate = d; cibleTbl = tbl; }
+      }
+      const mPjId = (cibleTbl.getAttribute('name') || '').match(/tblAPI_(\d+)/);
+      const spanCible = mPjId ? document.getElementById(`M${mPjId[1]}`) : null;
+      const dejaOuvert = spanCible && (estVisibleEl(spanCible) || spanCible.dataset.cpBilanRaw === '1') && (spanCible.textContent || '').trim().length >= 60;
+      if (!dejaOuvert) {
+        cibleTbl.click();
+        await attendre(() => {
+          if (serveurOccupe()) return false;
+          const sp = mPjId ? document.getElementById(`M${mPjId[1]}`) : trouverConteneurTexteBilan();
+          return sp && (estVisibleEl(sp) || sp.dataset.cpBilanRaw === '1') && (sp.textContent || '').trim().length >= 60;
+        }, 4500, 70);
+      }
     }
-    const candidats = [...document.querySelectorAll('tr, div, td, li')].filter((el) => {
-      if (estCopilote(el) || !estVisibleEl(el)) return false;
-      const t = propre(el.textContent);
-      if (t.length < 5 || t.length > 140) return false;
-      if (!/\d{2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)/i.test(t)) return false;
-      return Boolean(el.hasAttribute('onclick') || el.closest('[onclick]'));
-    });
-    const labo = candidats.find((el) => /labo|apicr|bio|ecbu|bilan/i.test(el.textContent || '')) || candidats[0];
-    if (labo) {
-      cliquable(labo).click();
-      await attendreServeurLibre(true);
-    }
+
     regulEtat.bilan = analyserBilanDansPage();
     appliquerVueLisibleDansCadre(regulEtat.bilan);
     const infos = lireInfosRegulFiche();
     if (regulEtat.bilan?.estEcbu && infos.nom) sauverTagRegul(infos.nom, 'ECBU');
     regulEtat.statut = regulEtat.bilan ? '' : 'Aucun bilan texte détecté';
     majUI(true);
+    return regulEtat.bilan;
+  }
+
+  function estBioStrictementNormale(b) {
+    if (!b || b.pdfSeul || b.estImagerie) return false;
+    if (b.anomaliesMajeures?.length > 0) return false;
+    if (b.microbio) return !b.microbio.positif;
+    if (b.estEcbu) return false;
+    return b.nbMesures >= 2;
   }
 
   async function ouvrirDernierPassageRegul() {
@@ -2664,12 +2706,18 @@
   }
 
   async function allerSurCATRegul() {
-    await attendreServeurLibre(false);
-    if (!commentaireVisible()) await cliquerIconeFiche(4);
-    const ongCat = parTexte('CAT')[0];
-    if (ongCat && estVisibleEl(ongCat)) {
-      cliquable(ongCat).click();
-      await attendreServeurLibre(true);
+    if (serveurOccupe()) await attendreServeurLibre(false);
+    if (ongletActuel() === 'CAT' && commentaireVisible()) return commentaireVisible();
+    if (!commentaireVisible()) {
+      await cliquerIconeFiche(4, true);
+      await attendre(() => !serveurOccupe() && (commentaireVisible() || parTexte('CAT')[0]), 2500, 60);
+    }
+    if (ongletActuel() !== 'CAT') {
+      const ongCat = parTexte('CAT')[0];
+      if (ongCat && estVisibleEl(ongCat)) {
+        cliquable(ongCat).click();
+        await attendre(() => !serveurOccupe() && ongletActuel() === 'CAT' && commentaireVisible(), 2200, 60);
+      }
     }
     return commentaireVisible();
   }
@@ -2691,8 +2739,9 @@
     if (!champ || !propre(champ.value)) {
       if (!window.confirm('Le champ CAT est vide. Valider quand même cette fiche ?')) return;
     }
-    if (lireCfg().hospitNon) await cocherHospitNon();
-    await pause(150);
+    if (lireCfg().hospitNon && !hospitEstCochee()) {
+      await cocherHospitNon();
+    }
     const v = boutonValiderSomelog();
     if (!v) return alert('Bouton ✔ de Somelog introuvable');
     const infos = lireInfosRegulFiche();
@@ -2956,6 +3005,8 @@
     nbRVideDetecte: null,
     timerAction: null,
     actionPrevue: '',
+    dossierTraiteId: '',
+    traitementEnCours: false,
   };
 
   function lireIgnoresAutoRegul() {
@@ -3144,11 +3195,58 @@
     }
   }
 
+  async function autoTraiterDossierOuvert(dossierId) {
+    if (!dossierId || autoRegulEtat.traitementEnCours) return;
+    autoRegulEtat.dossierTraiteId = dossierId;
+    autoRegulEtat.traitementEnCours = true;
+    try {
+      autoRegulEtat.statut = 'Ouverture dernier bilan…';
+      majBarreAutoRegul();
+      const bilan = await ouvrirDernierBilanRegul();
+      if (!autoRegulEtat.actif || dossierActifIdRegul() !== dossierId) return;
+
+      if (estBioStrictementNormale(bilan)) {
+        autoRegulEtat.statut = 'Bio normale → CAT…';
+        majBarreAutoRegul();
+        const champ = await allerSurCATRegul();
+        if (champ && autoRegulEtat.actif && dossierActifIdRegul() === dossierId) {
+          if (!propre(champ.value)) {
+            setValue(champ, 'Bio normale');
+          }
+          if (lireCfg().hospitNon && !hospitEstCochee()) {
+            await cocherHospitNon();
+          }
+          // Rouvre le Trombone pour laisser le médecin vérifier visuellement la bio avant de valider
+          await cliquerIconeFiche(1, true);
+          const bRe = analyserBilanDansPage();
+          if (bRe) {
+            regulEtat.bilan = bRe;
+            appliquerVueLisibleDansCadre(bRe);
+          }
+          regulEtat.statut = 'Bio normale pré-remplie dans CAT — vérifie puis Valider';
+          autoRegulEtat.statut = 'Bio normale (CAT prête)';
+          majUI(true);
+          majBarreAutoRegul();
+        }
+      } else {
+        autoRegulEtat.statut = bilan?.estImagerie
+          ? 'Imagerie ouverte'
+          : (bilan?.anomaliesMajeures?.length || bilan?.microbio?.positif)
+            ? 'Anomalie détectée'
+            : 'Bilan ouvert';
+        majBarreAutoRegul();
+      }
+    } finally {
+      autoRegulEtat.traitementEnCours = false;
+    }
+  }
+
   function tickAutoRegul() {
     majBarreAutoRegul();
     if (!autoRegulEtat.actif || document.hidden || serveurOccupe()) return;
 
     if (estSurFileR()) {
+      autoRegulEtat.dossierTraiteId = '';
       // Si la section Résultats (#divCTApicrypt) est repliée mais qu'il y a des résultats (> 0), on l'ouvre d'abord
       const contRes = document.getElementById('divCTApicrypt');
       const enteteRes = document.getElementById('divCTApicryptConteneur');
@@ -3197,12 +3295,19 @@
     if (surFiche) {
       annulerActionAutoRegul();
       autoRegulEtat.nbRVideDetecte = null;
-      if (autoRegulEtat.statut !== 'Dans le dossier') {
+      const dossierId = dossierActifIdRegul();
+      if (dossierId && dossierId !== autoRegulEtat.dossierTraiteId && !autoRegulEtat.traitementEnCours && !aComptabilitePAS()) {
+        autoTraiterDossierOuvert(dossierId);
+        return;
+      }
+      if (!autoRegulEtat.traitementEnCours && !autoRegulEtat.statut) {
         autoRegulEtat.statut = 'Dans le dossier';
         majBarreAutoRegul();
       }
       return;
     }
+
+    autoRegulEtat.dossierTraiteId = '';
 
     const tuileR = trouverTuileR();
     if (!tuileR) return;
@@ -5138,7 +5243,7 @@
       creerInterface();
       verifierChangementFiche();
       verifierPontStellair();
-      if (regulEtat.mode && lireCfg().ouvrirBilanAuto) {
+      if (regulEtat.mode && lireCfg().ouvrirBilanAuto && !autoRegulEtat.actif) {
         const infos = lireInfosRegulFiche();
         const sigR = `${infos.nom}|${infos.tel}`;
         if (sigR !== regulEtat.autoOuvertSig && /RESULTATS D['’]EXAMENS/i.test(infos.motif)) {
