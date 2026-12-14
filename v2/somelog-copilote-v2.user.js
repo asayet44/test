@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.46
+// @version      2.47
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.46';
+  const VERSION_COPILOTE = '2.47';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1732,7 +1732,7 @@
 
   const ESSENTIELS_ORDRE = [
     { key: 'hb', label: 'Hémoglobine', re: /^H[eé]moglobine\b/i },
-    { key: 'leuco', label: 'Leucocytes', re: /^LEUCOCYTES?\b/i },
+    { key: 'leuco', label: 'Leucocytes', re: /^(?:LEUCOCYTES?|GLOBULES?\s+BLANCS?)\b/i },
     { key: 'pnn', label: 'PNN', re: /^Polynucl[eé]aires?\s+Neutrophiles?\b|^PNN\b/i },
     { key: 'plaq', label: 'Plaquettes', re: /^(?:NUM[EÉ]RATION\s+DES\s+)?PLAQUETTES?\b/i },
     { key: 'crp', label: 'CRP', re: /^(?:CRP|Prot[eé]ine\s+C[\s-]*r[eé]active)\b/i },
@@ -2069,47 +2069,94 @@
     return out;
   }
 
-  function testerHorsNormeBio(ligne, valeurNum, normeTxt) {
-    if (/\s\*\s*[<>]?\s*\d|\d\s*\*\s|\*\s*[<>]?\s*\d/.test(ligne)) return true;
-    if (!Number.isFinite(valeurNum) || !normeTxt) return false;
-    const mPlage = normeTxt.match(/(\d+(?:[.,]\d+)?)\s*[àa-]\s*(\d+(?:[.,]\d+)?)/);
-    if (mPlage) {
-      const lo = parseFloat(mPlage[1].replace(',', '.'));
-      const hi = parseFloat(mPlage[2].replace(',', '.'));
-      if (Number.isFinite(lo) && Number.isFinite(hi)) return valeurNum < lo || valeurNum > hi;
+  function testerSeuilCliniqueSecours(label, valNum, uniteTxt) {
+    if (!Number.isFinite(valNum)) return false;
+    const lbl = simple(label);
+    const u = simple(uniteTxt || '');
+    // Leucocytes / Globules blancs (ex. 15800 /mm3 ou 15,8 G/L)
+    if (/^(?:leucocytes?|globules?\s+blancs?)\b/.test(lbl)) {
+      if (/\/mm|\/ul|\/µl/.test(u) || valNum >= 500) return valNum < 4000 || valNum > 10000;
+      if (/g\/l/.test(u)) return valNum < 4 || valNum > 10;
     }
-    const mMax = normeTxt.match(/<\s*=?\s*(\d+(?:[.,]\d+)?)/);
-    if (mMax) {
-      const hi = parseFloat(mMax[1].replace(',', '.'));
-      if (Number.isFinite(hi)) return valeurNum >= hi;
+    // Hémoglobine (g/dL)
+    if (/^hemoglobine\b/.test(lbl) && /g\/dl/.test(u)) return valNum < 11.5 || valNum > 17.5;
+    // Plaquettes
+    if (/^(?:numeration\s+des\s+)?plaquettes?\b/.test(lbl)) {
+      if (/\/mm|\/ul|\/µl/.test(u) || valNum >= 5000) return valNum < 150000 || valNum > 450000;
+      if (/g\/l/.test(u)) return valNum < 150 || valNum > 450;
     }
-    const mMin = normeTxt.match(/>\s*=?\s*(\d+(?:[.,]\d+)?)/);
-    if (mMin) {
-      const lo = parseFloat(mMin[1].replace(',', '.'));
-      if (Number.isFinite(lo)) return valeurNum <= lo;
+    // CRP (mg/L)
+    if (/^(?:crp|proteine\s+c[\s-]*reactive)\b/.test(lbl) && /mg\/l/.test(u)) return valNum > 5;
+    // Potassium (mmol/L)
+    if (/^(?:potassium|kaliemie)\b/.test(lbl) && /mmol\/l/.test(u)) return valNum < 3.5 || valNum > 5.0;
+    // Sodium (mmol/L)
+    if (/^(?:sodium|natremie)\b/.test(lbl) && /mmol\/l/.test(u)) return valNum < 135 || valNum > 145;
+    // DFG (mL/min)
+    if (/dfg|ckd[\s-]*epi|mdrd/.test(lbl) && /ml\/m/.test(u)) return valNum < 60;
+    // D-Dimères (ng/mL ou µg/L)
+    if (/^d[\s-]*dimeres?/.test(lbl) && /(?:ng\/ml|ug\/l|µg\/l)/.test(u)) return valNum >= 500;
+    // ASAT / ALAT (UI/L)
+    if (/^(?:asat|alat|tgo|tgp|transaminases?)\b/.test(lbl) && /ui?\/l/.test(u)) return valNum > 45;
+    // Glycémie
+    if (/^(?:glycemie|glucose)\b/.test(lbl)) {
+      if (/g\/l/.test(u)) return valNum < 0.7 || valNum > 1.26;
+      if (/mmol\/l/.test(u)) return valNum < 3.9 || valNum > 7.0;
     }
     return false;
   }
 
+  function testerHorsNormeBio(ligne, valeurNum, normeTxt, label = '', uniteTxt = '') {
+    if (/\s\*\s*[<>]?\s*\d|\d\s*\*\s|\*\s*[<>]?\s*\d|(?:^|\s)\*(?:\s|$)/.test(ligne)) return true;
+    if (Number.isFinite(valeurNum) && normeTxt) {
+      const mPlage = normeTxt.match(/(\d+(?:[.,]\d+)?)\s*[àa–-]\s*(\d+(?:[.,]\d+)?)/);
+      if (mPlage) {
+        const lo = parseFloat(mPlage[1].replace(',', '.'));
+        const hi = parseFloat(mPlage[2].replace(',', '.'));
+        if (Number.isFinite(lo) && Number.isFinite(hi)) return valeurNum < lo || valeurNum > hi;
+      }
+      const mMax = normeTxt.match(/<\s*=?\s*(\d+(?:[.,]\d+)?)/);
+      if (mMax) {
+        const hi = parseFloat(mMax[1].replace(',', '.'));
+        if (Number.isFinite(hi)) return valeurNum >= hi;
+      }
+      const mMin = normeTxt.match(/>\s*=?\s*(\d+(?:[.,]\d+)?)/);
+      if (mMin) {
+        const lo = parseFloat(mMin[1].replace(',', '.'));
+        if (Number.isFinite(lo)) return valeurNum <= lo;
+      }
+    }
+    // Filet de sécurité clinique si le labo n'a pas mis de norme entre parenthèses (ex. GLOBULES BLANCS 15800 /mm³)
+    return testerSeuilCliniqueSecours(label, valeurNum, uniteTxt);
+  }
+
   function parserLigneMesure(l) {
+    // Rejoint les milliers séparés par espace devant /mm³ (ex. « 15 800 /mm³ » -> « 15800 /mm³ »)
+    const lNorm = l.replace(/(\b\d{1,3})\s(\d{3})(?=\s*\/mm)/gi, '$1$2');
     // Supporte Bioliance (« Hémoglobine 13,7 g/dL ») ET Biogroup/Laborizon (« Hémoglobine : 13.7 g/dL », « V.G.M. : *97.9* fL »)
-    const m = l.match(/^([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9'’()./\s-]{1,46}?)(?:\s*:\s*|\s+)((?:\d+(?:[.,]\d+)?%\s+)?(?:\*\s*)?[<>]?\s*\d+(?:[.,]\d+)?(?:\s*\*)?\s*(?:mL\/mn\/1[.,]73m²|mL\/min\/1[.,]73m²|\/[a-zA-Z0-9²³µ]+|[a-zA-Z%µ°²³]+(?:\/[a-zA-Z0-9²³µ.]+)*)?)\s*(?:\(([^()]{2,36})\))?\s*(.*)$/);
+    // Note : une unité commençant par / doit être suivie d'une lettre (évite de prendre une date « 22/09 » pour une unité !)
+    const m = lNorm.match(/^([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9'’()./\s-]{1,46}?)(?:\s*:\s*|\s+)((?:\d+(?:[.,]\d+)?%\s+)?(?:\*\s*)?[<>]?\s*\d+(?:[.,]\d+)?(?:\s*\*)?\s*(?:mL\/mn\/1[.,]73m²|mL\/min\/1[.,]73m²|\/[a-zA-Zµ][a-zA-Z0-9²³µ]*|[a-zA-Z%µ°²³]+(?:\/[a-zA-Z0-9²³µ.]+)*)?)\s*(?:\(([^()]{2,36})\))?\s*(.*)$/);
     if (!m) return null;
     const label = propre(m[1]);
     if (!label || /^(?:(?:Le|Du|Au|Tel|Dossier|Page|Edit[eé]|Pr[eé]lev[eé]|Date|Validation|INSi?|N°|M[eé]decin|Patient|N[eé]\(e\))\b|\d)/i.test(label)) return null;
     const valBrute = propre(m[2]);
-    if (/^\d{2}[/-]\d{2}[/-]\d{2,4}/.test(valBrute)) return null;
+    if (/^\d{1,2}\s*[/-]\s*\d{2}(?:[/-]\d{2,4})?$/.test(valBrute)) return null;
     const nums = [...valBrute.matchAll(/(\d+(?:[.,]\d+)?)/g)].map((x) => parseFloat(x[1].replace(',', '.')));
     const valNum = nums.length >= 2 && /%/.test(valBrute) ? nums[1] : nums[0];
     const valPropre = valBrute.replace(/\*/g, '').replace(/\s+/g, ' ').trim().replace(/(\d)([a-zA-Zµ/%])/g, '$1 $2');
-    const norme = m[3] ? propre(m[3]) : '';
+    let norme = m[3] ? propre(m[3]) : '';
     const reste = propre(m[4] || '');
+    // Certains labos mettent la norme sans parenthèses (ex. « 4000 - 10000 » ou « [4,0 - 10,0] ») dans le reste de la ligne
+    if (!norme && reste) {
+      const resteSansDates = reste.replace(/\b\d{2}[/-]\d{2}(?:[/-]\d{2,4})?\b/g, ' ');
+      const mNormeLibre = resteSansDates.match(/(?:\[\s*)?(\d+(?:[.,]\d+)?\s*(?:-|–|[àa])\s*\d+(?:[.,]\d+)?|[<>]=?\s*\d+(?:[.,]\d+)?)(?:\s*\])?/);
+      if (mNormeLibre) norme = propre(mNormeLibre[1]);
+    }
     const ant = /\d{2}[/-]\d{2}[/-]\d{2,4}/.test(reste) ? reste : '';
     const aUnite = /[a-zA-Z%µ°²³/]/.test(valPropre);
     const aMarqueur = /[*<>]/.test(valBrute) || Boolean(norme) || Boolean(ant)
       || /^(?:INR|pH|Densit[eé]|Ratio|Rapport|Index|DFG|Score)\b/i.test(label);
     if (!aUnite && !aMarqueur) return null;
-    const anormal = testerHorsNormeBio(l, valNum, norme);
+    const anormal = testerHorsNormeBio(lNorm, valNum, norme, label, valPropre);
     const mineur = anormal && RE_BRUIT_MINEUR.test(label);
     return { label, val: valPropre, norme, ant, anormal, mineur, brut: l };
   }
