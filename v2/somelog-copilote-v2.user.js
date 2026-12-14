@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.59
+// @version      2.60
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.59';
+  const VERSION_COPILOTE = '2.60';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -3030,28 +3030,45 @@
     return b.nbMesures >= 2;
   }
 
+  const RE_DATE_OBS = /\b\d{1,2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)[a-zà-ÿ.]*\s+\d{4}(?:\s+\d{1,2}:\d{2})?\b/i;
+
   function parserResumeObservTexte(brut) {
-    const t = propre(reparerMojibakeUtf8(brut));
+    const brutPropre = reparerMojibakeUtf8(brut || '').replace(/\r/g, '').trim();
+    const t = propre(brutPropre);
     let medecin = '';
     let date = '';
     let motif = '';
-    let corps = t;
+    let corps = brutPropre;
 
     // Format Somelog Observ : « Prénom NOM  Motif  13 déc. 2026 18:37  Corps de l'observ... »
-    const mDate = t.match(/\b(\d{1,2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)[a-zà-ÿ.]*\s+\d{4}(?:\s+\d{1,2}:\d{2})?)\b/i);
+    const mDate = brutPropre.match(RE_DATE_OBS);
     if (mDate) {
-      date = propre(mDate[1]);
-      const avant = propre(t.slice(0, mDate.index));
-      corps = propre(t.slice(mDate.index + mDate[0].length)).replace(/^[·:\-\s]+/, '');
+      date = propre(mDate[0]);
+      const avant = propre(brutPropre.slice(0, mDate.index));
+      corps = brutPropre.slice(mDate.index + mDate[0].length).replace(/^[·:\-\s]+/, '');
+      const prenomRe = "[A-ZÀ-Ÿ][a-zà-ÿ']+(?:-[A-ZÀ-Ÿ]?[a-zà-ÿ']+)*";
+      const medRe = `(?:Dr\\.?\\s+)?(${prenomRe}(?:\\s+${prenomRe})?\\s+[A-ZÀ-Ÿ]{2,}(?:[\\s-][A-ZÀ-Ÿ]{2,})?)`;
       // Extrait « Prénom NOM » (ex. « Augustin BORDIER » ou « Dr Jean-Luc DUPONT ») au début de avant
-      const mMed = avant.match(/^(?:Dr\.?\s+)?([A-ZÀ-Ÿ][a-zà-ÿ'-]+(?:\s+[A-ZÀ-Ÿ][a-zà-ÿ'-]+)?\s+[A-ZÀ-Ÿ]{2,}(?:[\s-][A-ZÀ-Ÿ]{2,})?)\b(.*)$/);
+      const mMed = avant.match(new RegExp(`^${medRe}\\b(.*)$`));
       if (mMed) {
         medecin = propre(mMed[1]);
         motif = propre(mMed[2]).replace(/^[·:\-\s]+/, '');
       } else {
         motif = avant;
       }
+      // Coupe strictement avant une éventuelle 2e observation (en-tête avec date + heure ou Prénom NOM + date)
+      const mDate2 = corps.match(/\b\d{1,2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)[a-zà-ÿ.]*\s+\d{4}\s+\d{1,2}:\d{2}\b/i);
+      if (mDate2 && mDate2.index > 10) {
+        let cut = mDate2.index;
+        const winStart = Math.max(0, cut - 140);
+        const avant2 = corps.slice(winStart, cut);
+        const mEntete2 = avant2.match(new RegExp(`(?:^|\\n|\\s)${medRe}[^\\n]{0,90}$`));
+        if (mEntete2) cut = winStart + mEntete2.index;
+        corps = corps.slice(0, cut);
+      }
     }
+    // Nettoie les espaces multiples par ligne en gardant les sauts de ligne utiles
+    corps = corps.split('\n').map((l) => propre(l)).filter(Boolean).join('\n').trim();
     if (corps.length > 2500) corps = `${corps.slice(0, 2497)}…`;
     return { medecin, date, motif, texte: corps || t.slice(0, 2500) };
   }
@@ -3063,22 +3080,47 @@
     const obsActif = barre && barre[2] && cliquable(barre[2]).classList?.contains('btnMenuSelected');
     if (!obsActif) return null;
     const scope = document.getElementById('divMilieu') || document;
-    // Cherche le bloc d'observation visible sous la barre d'onglets (en excluant les bilans APICRYPT et l'en-tête)
+    // Cherche uniquement le 1er (dernier) bloc d'observation visible sous la barre d'onglets
     const menusEl = document.getElementById(`divMenus_${dossierId}`);
     const topMenus = menusEl ? menusEl.getBoundingClientRect().bottom : 200;
+
+    // Repère les en-têtes de passages datés (cliquables) pour borner strictement avant le 2e passage
+    const entetes = [...scope.querySelectorAll('tr, div, td')]
+      .filter((el) => {
+        if (estCopilote(el) || !estVisibleEl(el)) return false;
+        if (el.closest('span.cssAPITexte1, [id^="divBlocMailApiCrypt_"], [id^="tableRegulationN1_"], [id^="divMenus_"]')) return false;
+        const r = el.getBoundingClientRect();
+        if (r.top < topMenus - 2) return false;
+        const t = propre(el.textContent);
+        if (t.length < 8 || t.length > 180) return false;
+        if (!RE_DATE_OBS.test(t)) return false;
+        return Boolean(el.hasAttribute('onclick') || el.closest('[onclick]'));
+      })
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .sort((a, b) => a.r.top - b.r.top);
+
+    // Déduplique les en-têtes situés sur la même ligne visuelle (~16 px)
+    const entetesUniques = [];
+    for (const item of entetes) {
+      if (!entetesUniques.some((u) => Math.abs(u.r.top - item.r.top) < 18)) {
+        entetesUniques.push(item);
+      }
+    }
+    const bottomLimit = entetesUniques.length >= 2 ? entetesUniques[1].r.top - 2 : Infinity;
+
     const morceaux = [];
     for (const el of scope.querySelectorAll('div, td, p, span')) {
       if (estCopilote(el) || !estVisibleEl(el)) continue;
       if (el.closest('span.cssAPITexte1, [id^="divBlocMailApiCrypt_"], [id^="tableRegulationN1_"], [id^="divMenus_"]')) continue;
       const r = el.getBoundingClientRect();
-      if (r.top < topMenus - 2) continue;
+      if (r.top < topMenus - 2 || r.top >= bottomLimit) continue;
       if (el.children.length > 4) continue;
-      const t = propre(el.innerText || el.textContent);
+      const t = (el.innerText || el.textContent || '').replace(/\r/g, '').split('\n').map((l) => propre(l)).filter(Boolean).join('\n');
       if (t.length < 10 || t.length > 4000) continue;
       if (/^(?:Supprimer|Imprimer|Fermer|Valider|Annuler)\b/i.test(t)) continue;
       if (!morceaux.some((m) => m.includes(t) || t.includes(m))) morceaux.push(t);
     }
-    const brut = propre(morceaux.join(' '));
+    const brut = morceaux.join('\n').trim();
     if (!brut || brut.length < 18) return null;
     const parsed = parserResumeObservTexte(brut);
     regulEtat.derniereObserv = { dossierId, ...parsed };
@@ -4254,7 +4296,7 @@
     if (!pop) {
       pop = document.createElement('div');
       pop.id = 'cp-obs-popover';
-      pop.style.cssText = 'position:fixed;z-index:2147483646;width:430px;max-width:48vw;max-height:76vh;overflow-y:auto;background:#ffffff;border:1.5px solid #93c5fd;border-left:5px solid #2563eb;border-radius:10px;box-shadow:0 16px 38px rgba(15,23,42,.22);padding:14px 16px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;gap:8px';
+      pop.style.cssText = 'position:fixed;z-index:2147483646;width:490px;max-width:54vw;max-height:78vh;overflow-y:auto;background:#ffffff;border:1.5px solid #93c5fd;border-left:5px solid #2563eb;border-radius:11px;box-shadow:0 18px 42px rgba(15,23,42,.24);padding:16px 18px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;gap:10px';
       pop.onmouseenter = () => {
         if (obsPopoverTimer) { clearTimeout(obsPopoverTimer); obsPopoverTimer = null; }
       };
@@ -4265,32 +4307,32 @@
     }
     pop.textContent = '';
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:6px';
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:1px solid #e2e8f0;padding-bottom:7px';
     hdr.append(Object.assign(document.createElement('span'), {
       textContent: obsObj.motif || 'Dernière observation',
-      style: 'font-size:13.5px;font-weight:800;color:#1d4ed8;line-height:1.3',
+      style: 'font-size:15px;font-weight:800;color:#1d4ed8;line-height:1.3',
     }));
     const meta = [obsObj.medecin && `Dr ${obsObj.medecin}`, obsObj.date].filter(Boolean).join(' · ');
     if (meta) {
       hdr.append(Object.assign(document.createElement('span'), {
         textContent: meta,
-        style: 'font-size:11px;color:#64748b;white-space:nowrap;flex-shrink:0',
+        style: 'font-size:11.5px;color:#64748b;white-space:nowrap;flex-shrink:0',
       }));
     }
     pop.append(hdr);
     pop.append(Object.assign(document.createElement('div'), {
       textContent: obsObj.texte,
-      style: 'font-size:14.5px;color:#0f172a;line-height:1.55;white-space:pre-wrap;word-break:break-word',
+      style: 'font-size:16px;color:#0f172a;line-height:1.6;white-space:pre-wrap;word-break:break-word',
     }));
 
     const r = ancreEl.getBoundingClientRect();
     const panel = document.getElementById('copilote-pas');
     const rp = panel ? panel.getBoundingClientRect() : r;
-    const popW = Math.min(430, Math.floor(window.innerWidth * 0.48));
+    const popW = Math.min(490, Math.floor(window.innerWidth * 0.54));
     let left = rp.left - popW - 10;
     if (left < 10) left = Math.min(window.innerWidth - popW - 10, rp.right + 10);
     pop.style.left = `${Math.max(10, Math.round(left))}px`;
-    const popH = Math.min(pop.scrollHeight + 4, Math.floor(window.innerHeight * 0.76));
+    const popH = Math.min(pop.scrollHeight + 4, Math.floor(window.innerHeight * 0.78));
     const top = Math.max(10, Math.min(window.innerHeight - popH - 10, r.top - 10));
     pop.style.top = `${Math.round(top)}px`;
   }
@@ -4364,51 +4406,49 @@
         style: 'font-size:10.5px;color:#64748b;line-height:1.3',
       }));
     }
-    // Encadré Dernière observ (texte prioritaire plus grand + aperçu plein écran au survol de la souris)
-    const boxObs = document.createElement('div');
-    boxObs.style.cssText = 'margin-top:4px;padding:7px 8px;background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #3b82f6;border-radius:6px;display:flex;flex-direction:column;gap:4px;cursor:default';
-    const headObs = document.createElement('div');
-    headObs.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
-    const metaObs = [obsObj.medecin && `Dr ${obsObj.medecin}`, obsObj.date].filter(Boolean).join(' · ');
-    headObs.append(Object.assign(document.createElement('span'), {
-      textContent: metaObs || 'Dernière observ',
-      style: 'font-size:10px;font-weight:600;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+    // Onglet compact « Dernière observ » : le survol affiche la dernière observation seule, en grande police lisible
+    const tabObs = document.createElement('div');
+    tabObs.style.cssText = 'margin-top:4px;padding:6px 9px;background:#eff6ff;border:1px solid #bfdbfe;border-left:4px solid #2563eb;border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:6px;cursor:pointer;transition:background .12s';
+    const leftObs = document.createElement('div');
+    leftObs.style.cssText = 'min-width:0;display:flex;align-items:baseline;gap:6px;overflow:hidden';
+    leftObs.append(Object.assign(document.createElement('span'), {
+      textContent: 'Dernière observ',
+      style: 'font-size:12px;font-weight:800;color:#1d4ed8;white-space:nowrap;flex-shrink:0',
+    }));
+    const sousTitreObs = obsTxt
+      ? (obsObj.motif || obsObj.date || obsTxt.slice(0, 42))
+      : 'cliquer pour charger';
+    leftObs.append(Object.assign(document.createElement('span'), {
+      textContent: `· ${sousTitreObs}`,
+      style: `font-size:11.5px;font-weight:${obsObj.motif ? '700' : '500'};color:${obsTxt ? '#1e293b' : '#64748b'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap`,
     }));
     const bLireObs = document.createElement('button');
     bLireObs.type = 'button';
     bLireObs.className = 'rg-tel';
-    bLireObs.textContent = obsTxt ? '↻' : 'Lire observ';
-    bLireObs.title = 'Récupère la dernière observation puis revient sur le bilan';
-    bLireObs.onclick = () => ouvrirDernierPassageRegul(true);
-    headObs.append(bLireObs);
-    boxObs.append(headObs);
+    bLireObs.textContent = obsTxt ? '↻' : 'Lire';
+    bLireObs.title = 'Recharger la dernière observation puis revenir sur le bilan';
+    bLireObs.onclick = (e) => {
+      e.stopPropagation();
+      ouvrirDernierPassageRegul(true);
+    };
+    tabObs.append(leftObs, bLireObs);
     if (obsTxt) {
-      if (obsObj.motif) {
-        boxObs.append(Object.assign(document.createElement('div'), {
-          textContent: obsObj.motif,
-          style: 'font-size:12px;font-weight:800;color:#1d4ed8;background:#eff6ff;padding:2px 6px;border-radius:4px;line-height:1.3',
-        }));
-      }
-      const txtEl = document.createElement('div');
-      txtEl.textContent = obsTxt;
-      txtEl.style.cssText = 'font-size:13px;color:#0f172a;line-height:1.45;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden';
-      boxObs.append(txtEl);
-      boxObs.append(Object.assign(document.createElement('div'), {
-        textContent: 'Survoler pour lire en grand',
-        style: 'font-size:10px;color:#3b82f6;font-weight:600;text-align:right',
-      }));
-      boxObs.onmouseenter = () => ouvrirObsPopover(boxObs, obsObj);
-      boxObs.onmouseleave = () => {
+      tabObs.onmouseenter = () => {
+        tabObs.style.background = '#dbeafe';
+        ouvrirObsPopover(tabObs, obsObj);
+      };
+      tabObs.onmouseleave = () => {
+        tabObs.style.background = '#eff6ff';
         if (obsPopoverTimer) clearTimeout(obsPopoverTimer);
         obsPopoverTimer = setTimeout(fermerObsPopover, 120);
       };
+      tabObs.onclick = () => ouvrirObsPopover(tabObs, obsObj);
     } else {
-      boxObs.append(Object.assign(document.createElement('div'), {
-        textContent: 'Clique « Lire observ » ou l’onglet Observ pour afficher l’extrait ici.',
-        style: 'font-size:10.5px;color:#64748b;font-style:italic',
-      }));
+      tabObs.onclick = async () => {
+        await ouvrirDernierPassageRegul(true);
+      };
     }
-    cardPat.append(boxObs);
+    cardPat.append(tabObs);
     corps.append(cardPat);
 
     // 2. Navigation express sur les 5 onglets Somelog : Épingle (Bilans) | Médecin (Observ) | Crayon (CAT)
