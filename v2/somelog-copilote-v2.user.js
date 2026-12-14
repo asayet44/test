@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.49
+// @version      2.50
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.49';
+  const VERSION_COPILOTE = '2.50';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1765,9 +1765,9 @@
     { key: 'pal', label: 'PAL', re: /^(?:PAL|Phosphatases?\s+alcalines?)\b/i },
     { key: 'bili', label: 'Bilirubine', re: /^Bilirubine(?:\s+totale)?\b/i },
     { key: 'lipase', label: 'Lipase', re: /^Lipase\b/i },
-    { key: 'tropo', label: 'Troponine', re: /^Troponine/i },
-    { key: 'ddim', label: 'D-Dimères', re: /^D-?Dim[eè]res?/i },
-    { key: 'bnp', label: 'BNP', re: /^(?:NT[\s-]*PRO[\s-]*)?BNP\b/i },
+    { key: 'tropo', label: 'Troponine', re: /^(?:Troponine(?:\s*[IT])?(?:\s*(?:hs|us|ultra[\s-]*sensible))?|Tn[IT](?:\s*hs)?)\b/i },
+    { key: 'ddim', label: 'D-Dimères', re: /^D[\s-]*Dim[eè]res?\b/i },
+    { key: 'bnp', label: 'NT-proBNP / BNP', re: /^(?:NT[\s-]*PRO[\s-]*)?BNP\b|^PRO[\s-]*BNP\b/i },
     { key: 'inr', label: 'INR', re: /^INR\b/i },
     { key: 'tp', label: 'TP', re: /^(?:TP|Taux\s+de\s+prothrombine)\b/i },
     { key: 'tsh', label: 'TSH', re: /^TSH\b/i },
@@ -1779,6 +1779,7 @@
     forceManuel: false,
     dernierNomFile: '',
     bilan: null,
+    derniereObserv: { dossierId: '', texte: '' },
     statut: '',
     autoOuvertSig: '',
     filtreFile: 'tous',
@@ -1890,9 +1891,13 @@
     const mAge = t.match(/\b([MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?)\b/);
     const age = mAge ? mAge[1] : '';
     // Ignore la barre supérieure Somelog « F 84a 5m (16/06/1942) ↑ » pour lire le vrai motif clinique
-    const mMotif = t.match(/\b[MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?\s+(?!\(\d{2}\/\d{2}\/\d{4}\))([^\n]{3,220})/);
+    const mMotif = t.match(/\b[MFH]\s+\d+\s*(?:a|ans?|m|mois)(?:\s+\d+\s*(?:m|mois|j))?\s+(?!\(\d{2}\/\d{2}\/\d{4}\))([^\n]{3,260})/);
     const motif = mMotif ? propre(mMotif[1]) : (/RESULTATS D['’]EXAMENS/i.test(t) ? 'RESULTATS D’EXAMENS' : '');
-    return { nom, age, tel, telFmt, motif };
+    const mAtcd = t.match(/\bATCD\s*:\s*([^\n]{2,220})/i);
+    const atcd = mAtcd ? propre(mAtcd[1]).replace(/\s*\/\/\s*TTT\s*:.*$/i, '').trim() : '';
+    const mVu = t.match(/\b(Vu\s+(?:aujourd['’]hui|hier|[àa]\s+J-\d+)[^\n]{0,40})/i);
+    const vu = mVu ? propre(mVu[1]) : '';
+    return { nom, age, tel, telFmt, motif, atcd, vu };
   }
 
   const nettoyerApicrypt = (s) => propre(s)
@@ -2312,6 +2317,28 @@
 
     const essentiels = ESSENTIELS_ORDRE.filter((d) => essentielsMap.has(d.key)).map((d) => essentielsMap.get(d.key));
 
+    // Marqueurs critiques OBLIGATOIRES : Troponine, D-Dimères, NT-proBNP/BNP (toujours affichés, positifs ou négatifs)
+    const marqueursUrgence = [];
+    const clesUrg = [
+      { key: 'tropo', label: 'Troponine', re: /\b(?:Troponine(?:\s*[IT])?(?:\s*(?:hs|us|ultra[\s-]*sensible))?|Tn[IT](?:\s*hs)?)\b/i },
+      { key: 'ddim', label: 'D-Dimères', re: /\bD[\s-]*Dim[eè]res?\b/i },
+      { key: 'bnp', label: 'NT-proBNP / BNP', re: /\b(?:NT[\s-]*PRO[\s-]*)?BNP\b|\bPRO[\s-]*BNP\b/i },
+    ];
+    for (const u of clesUrg) {
+      if (essentielsMap.has(u.key)) {
+        const m = essentielsMap.get(u.key);
+        marqueursUrgence.push({ key: u.key, label: m.labelCourt || u.label, val: m.val, norme: m.norme, anormal: m.anormal });
+      } else {
+        // Repli texte brut (ex. « D-Dimères : < 250 ng/mL (Négatif) » non capturé en mesure tabulaire)
+        const ligneU = lignesPropres.find((l) => u.re.test(l) && l.length <= 130 && /\d|n[eé]gatif|positif/i.test(l) && !/^(?:si|pour|chez|seuil|norme|valeur|adulte|interpr[eé]tation)/i.test(l));
+        if (ligneU) {
+          const valTxt = propre(ligneU.replace(u.re, '').replace(/^[\s:()-]+/, ''));
+          const estAnom = /\*|\b(?:positif|positive|[eé]lev[eé]e?|anormal)\b/i.test(ligneU) && !/\b(?:n[eé]gatif|n[eé]gative|normal)\b/i.test(ligneU);
+          marqueursUrgence.push({ key: u.key, label: u.label, val: valTxt || ligneU, norme: '', anormal: estAnom });
+        }
+      }
+    }
+
     let ecbu = null;
     if (estEcbu) {
       const leuco = (texte.match(/Leucocytes[^\n]{0,45}/i) || [''])[0];
@@ -2399,12 +2426,13 @@
       nbMesures,
       lignesPropres: lignesPropres.slice(0, 120),
       essentiels,
+      marqueursUrgence,
       anomaliesMajeures: anomaliesMajeures.slice(0, 12),
       anomaliesMineures: anomaliesMineures.slice(0, 6),
       sections,
       ecbu,
       microbio,
-      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}|${microbio ? (microbio.positif ? microbio.germes.join(',') : 'NEG') : ''}`,
+      sig: `${datePrelev}|${nbMesures}|${essentiels.map((e) => e.val).join(',')}|${marqueursUrgence.map((u) => u.val).join(',')}|${anomaliesMajeures.length}|${lignesPropres.length}|${microbio ? (microbio.positif ? microbio.germes.join(',') : 'NEG') : ''}`,
     };
   }
 
@@ -2504,10 +2532,23 @@
     if (b.estImagerie && b.imagerie) return construireVueImagerie(b.imagerie);
     const wrap = document.createElement('div');
     wrap.className = 'cp-bio-complet';
-    if (b.essentiels.length || b.microbio) {
+    if (b.essentiels.length || b.microbio || b.marqueursUrgence?.length) {
       const secEss = document.createElement('div');
       secEss.className = 'cp-bio-sec';
       secEss.append(Object.assign(document.createElement('div'), { className: 'cp-bio-sec-h ess', textContent: 'Essentiels' }));
+      if (b.marqueursUrgence?.length) {
+        for (const u of b.marqueursUrgence) {
+          const rowU = document.createElement('div');
+          rowU.style.cssText = u.anormal
+            ? 'padding:6px 10px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;font-weight:800;font-size:12.5px;display:flex;justify-content:space-between;gap:8px'
+            : 'padding:6px 10px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;font-weight:700;font-size:12.5px;display:flex;justify-content:space-between;gap:8px';
+          rowU.append(
+            Object.assign(document.createElement('span'), { textContent: u.label }),
+            Object.assign(document.createElement('span'), { textContent: `${u.anormal ? '* ' : ''}${u.val}${u.norme ? ' (' + u.norme + ')' : ''}` }),
+          );
+          secEss.append(rowU);
+        }
+      }
       if (b.microbio) {
         const resM = document.createElement('div');
         if (b.microbio.positif) {
@@ -2806,26 +2847,78 @@
     return b.nbMesures >= 2;
   }
 
-  async function ouvrirDernierPassageRegul() {
+  function lireResumeObservDansDom() {
+    const dossierId = dossierActifIdRegul();
+    if (!dossierId) return null;
+    const barre = barre5IconesRegul();
+    const obsActif = barre && barre[2] && cliquable(barre[2]).classList?.contains('btnMenuSelected');
+    if (!obsActif) return null;
+    const scope = document.getElementById('divMilieu') || document;
+    // Cherche le bloc d'observation visible sous la barre d'onglets (en excluant les bilans APICRYPT et l'en-tête)
+    const menusEl = document.getElementById(`divMenus_${dossierId}`);
+    const topMenus = menusEl ? menusEl.getBoundingClientRect().bottom : 200;
+    const morceaux = [];
+    for (const el of scope.querySelectorAll('div, td, p, span')) {
+      if (estCopilote(el) || !estVisibleEl(el)) continue;
+      if (el.closest('span.cssAPITexte1, [id^="divBlocMailApiCrypt_"], [id^="tableRegulationN1_"], [id^="divMenus_"]')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < topMenus - 2) continue;
+      if (el.children.length > 4) continue;
+      const t = propre(el.innerText || el.textContent);
+      if (t.length < 18 || t.length > 900) continue;
+      if (/^(?:Supprimer|Imprimer|Fermer|Valider|Annuler)\b/i.test(t)) continue;
+      if (!morceaux.some((m) => m.includes(t) || t.includes(m))) morceaux.push(t);
+    }
+    const brut = propre(morceaux.join(' · '));
+    if (!brut || brut.length < 18) return null;
+    const extrait = brut.length > 320 ? `${brut.slice(0, 317)}…` : brut;
+    regulEtat.derniereObserv = { dossierId, texte: extrait };
+    return regulEtat.derniereObserv;
+  }
+
+  async function ouvrirDernierPassageRegul(retourTrombone = false) {
     regulEtat.statut = 'Ouverture du dernier passage…';
     majUI(true);
-    if (!await cliquerIconeFiche(2)) {
+    if (!await cliquerIconeFiche(2, true)) {
       regulEtat.statut = 'Onglet historique introuvable';
       return majUI(true);
     }
-    const lignes = [...document.querySelectorAll('tr, div, td')].filter((el) => {
+    const scope = document.getElementById('divMilieu') || document;
+    const dossierId = dossierActifIdRegul();
+    const menusEl = dossierId ? document.getElementById(`divMenus_${dossierId}`) : null;
+    const topMenus = menusEl ? menusEl.getBoundingClientRect().bottom : 180;
+    await attendre(() => {
+      if (serveurOccupe()) return false;
+      return [...scope.querySelectorAll('tr, div, td')].some((el) => {
+        if (estCopilote(el) || !estVisibleEl(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.top < topMenus - 2) return false;
+        return /\d{2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)/i.test(el.textContent || '');
+      });
+    }, 2500, 60);
+
+    const lignes = [...scope.querySelectorAll('tr, div, td')].filter((el) => {
       if (estCopilote(el) || !estVisibleEl(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.top < topMenus - 2) return false;
       const t = propre(el.textContent);
-      if (t.length < 8 || t.length > 160) return false;
+      if (t.length < 8 || t.length > 180) return false;
       if (!/\d{2}\s+(?:janv|f[eé]vr|mars|avr|mai|juin|juil|ao[uû]t|sept|oct|nov|d[eé]c)/i.test(t)) return false;
       return Boolean(el.hasAttribute('onclick') || el.closest('[onclick]'));
     });
     if (lignes[0]) {
       cliquable(lignes[0]).click();
       await attendreServeurLibre(true);
+      lireResumeObservDansDom();
       regulEtat.statut = '';
     } else {
+      lireResumeObservDansDom();
       regulEtat.statut = 'Historique affiché';
+    }
+    if (retourTrombone) {
+      await cliquerIconeFiche(1, true);
+      const bRe = analyserBilanDansPage();
+      if (bRe) { regulEtat.bilan = bRe; appliquerVueLisibleDansCadre(bRe); }
     }
     majUI(true);
   }
@@ -3332,6 +3425,15 @@
     autoRegulEtat.dossierTraiteId = dossierId;
     autoRegulEtat.traitementEnCours = true;
     try {
+      // 1. Récupère rapidement un extrait de la dernière observation pour l'afficher dans Copilote
+      if (regulEtat.derniereObserv.dossierId !== dossierId || !regulEtat.derniereObserv.texte) {
+        autoRegulEtat.statut = 'Lecture dernière observ…';
+        majBarreAutoRegul();
+        await ouvrirDernierPassageRegul(false);
+        if (!autoRegulEtat.actif || dossierActifIdRegul() !== dossierId) return;
+      }
+
+      // 2. Ouvre le Trombone et le bilan le plus récent
       autoRegulEtat.statut = 'Ouverture dernier bilan…';
       majBarreAutoRegul();
       const bilan = await ouvrirDernierBilanRegul();
@@ -3475,6 +3577,11 @@
 
   function rendreCorpsRegulation(serveurBloque, forcer) {
     const infos = lireInfosRegulFiche();
+    const dossierIdCourant = dossierActifIdRegul();
+    if (dossierIdCourant && regulEtat.derniereObserv.dossierId !== dossierIdCourant) {
+      regulEtat.derniereObserv = { dossierId: dossierIdCourant, texte: '' };
+    }
+    lireResumeObservDansDom();
     const bilanLive = analyserBilanDansPage();
     if (bilanLive) {
       regulEtat.bilan = bilanLive;
@@ -3482,14 +3589,16 @@
       if (bilanLive.estEcbu && infos.nom && !lireTagRegul(infos.nom)) sauverTagRegul(infos.nom, 'ECBU');
     }
     const tagActuel = infos.nom ? (lireTagRegul(infos.nom)?.tag || '') : '';
+    const obsTxt = regulEtat.derniereObserv.dossierId === dossierIdCourant ? regulEtat.derniereObserv.texte : '';
     const cle = JSON.stringify({
       mode: 'regul',
       serveurBloque,
       reglagesOuverts,
       infos,
+      obsTxt,
       tagActuel,
       statut: regulEtat.statut,
-      bilan: regulEtat.bilan ? { pdfSeul: regulEtat.bilan.pdfSeul, estEcbu: regulEtat.bilan.estEcbu, sig: regulEtat.bilan.sig || '' } : null,
+      bilan: regulEtat.bilan ? { pdfSeul: regulEtat.bilan.pdfSeul, estEcbu: regulEtat.bilan.estEcbu, estImagerie: regulEtat.bilan.estImagerie, sig: regulEtat.bilan.sig || '' } : null,
     });
     if (!forcer && cle === dernierRenduCle) return;
     dernierRenduCle = cle;
@@ -3497,7 +3606,7 @@
 
     if (serveurBloque) corps.append(creerBtn('Débloquer l’écran Somelog', 'btn-warn', debloquerOverlayServeur));
 
-    // 1. Patient + Téléphone copiable + Motif
+    // 1. Patient + Téléphone copiable + Contexte / Dernière observ
     const cardPat = document.createElement('div');
     cardPat.className = 'rg-card';
     const topPat = document.createElement('div');
@@ -3521,8 +3630,43 @@
     }
     cardPat.append(topPat);
     if (infos.motif) {
-      cardPat.append(Object.assign(document.createElement('div'), { textContent: infos.motif.slice(0, 140), style: 'font-size:11px;color:#475569' }));
+      cardPat.append(Object.assign(document.createElement('div'), { textContent: infos.motif.slice(0, 180), style: 'font-size:11px;color:#334155;line-height:1.35' }));
     }
+    if (infos.atcd || infos.vu) {
+      cardPat.append(Object.assign(document.createElement('div'), {
+        textContent: [infos.vu, infos.atcd ? `ATCD : ${infos.atcd}` : ''].filter(Boolean).join(' · ').slice(0, 180),
+        style: 'font-size:10.5px;color:#64748b;line-height:1.3',
+      }));
+    }
+    // Encadré Dernière observ (extrait persistant même quand on est dans Trombone / CAT)
+    const boxObs = document.createElement('div');
+    boxObs.style.cssText = 'margin-top:4px;padding:5px 7px;background:#f8fafc;border:1px solid #e2e8f0;border-left:3px solid #3b82f6;border-radius:6px;display:flex;flex-direction:column;gap:3px';
+    const headObs = document.createElement('div');
+    headObs.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
+    headObs.append(Object.assign(document.createElement('span'), {
+      textContent: 'Dernière observ',
+      style: 'font-size:10px;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:.03em',
+    }));
+    const bLireObs = document.createElement('button');
+    bLireObs.type = 'button';
+    bLireObs.className = 'rg-tel';
+    bLireObs.textContent = obsTxt ? '↻' : 'Lire observ';
+    bLireObs.title = 'Récupère un extrait de la dernière observation puis revient sur le bilan';
+    bLireObs.onclick = () => ouvrirDernierPassageRegul(true);
+    headObs.append(bLireObs);
+    boxObs.append(headObs);
+    if (obsTxt) {
+      boxObs.append(Object.assign(document.createElement('div'), {
+        textContent: obsTxt,
+        style: 'font-size:11px;color:#1e293b;line-height:1.35;max-height:76px;overflow-y:auto',
+      }));
+    } else {
+      boxObs.append(Object.assign(document.createElement('div'), {
+        textContent: 'Clique « Lire observ » ou l’onglet Observ pour afficher l’extrait ici.',
+        style: 'font-size:10.5px;color:#64748b;font-style:italic',
+      }));
+    }
+    cardPat.append(boxObs);
     corps.append(cardPat);
 
     // 2. Navigation express sur les 5 onglets Somelog : Épingle (Bilans) | Médecin (Observ) | Crayon (CAT)
@@ -3530,13 +3674,13 @@
     rowNav.className = 'ligne-btn';
     rowNav.append(
       creerBtn('Épingle (Bilans)', 'btn-ok', ouvrirDernierBilanRegul),
-      creerBtn('Observ', 'btn-blue', ouvrirDernierPassageRegul),
+      creerBtn('Observ', 'btn-blue', () => ouvrirDernierPassageRegul(false)),
       creerBtn('Crayon (CAT)', 'btn-sec', () => allerSurCATRegul()),
     );
     rowNav.lastChild.style.textAlign = 'center';
     corps.append(rowNav);
 
-    // 3. Essentiels & anomalies du bilan ouvert
+    // 3. Résumé majeur du bilan ouvert (Marqueurs obligatoires Troponine / D-Dimères / NT-proBNP + Anormaux + Essentiels)
     if (regulEtat.bilan) {
       const b = regulEtat.bilan;
       const cardBio = document.createElement('div');
@@ -3545,8 +3689,8 @@
       headBio.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:4px';
       headBio.append(Object.assign(document.createElement('span'), {
         className: 'cp-sec-title',
-        textContent: b.estEcbu ? 'ECBU détecté' : (b.pdfSeul ? 'Bilan PDF' : 'Essentiels bilan'),
-        style: b.estEcbu ? 'color:#1e40af' : '',
+        textContent: b.estImagerie ? 'Imagerie' : (b.estEcbu ? 'ECBU' : (b.pdfSeul ? 'Bilan PDF' : 'Résumé bilan')),
+        style: b.estImagerie ? 'color:#1d4ed8' : (b.estEcbu ? 'color:#1e40af' : ''),
       }));
       const bioBtns = document.createElement('span');
       bioBtns.style.cssText = 'display:flex;gap:4px';
@@ -3570,37 +3714,73 @@
       headBio.append(bioBtns);
       cardBio.append(headBio);
 
-      if (b.estEcbu && b.ecbu) {
-        const parts = [
-          b.ecbu.leuco, b.ecbu.hemat, ...b.ecbu.germes,
-          b.ecbu.atbS.length ? `Sensible (S) : ${b.ecbu.atbS.join(', ')}` : '',
-          b.ecbu.atbR.length ? `Résistant (R) : ${b.ecbu.atbR.join(', ')}` : '',
-        ].filter(Boolean);
+      // 3a. Conclusion Imagerie directe dans Copilote
+      if (b.estImagerie && b.imagerie) {
+        const conc = b.imagerie.conclusion?.length ? b.imagerie.conclusion.join(' ') : (b.imagerie.titres?.join(' · ') || 'Voir le compte-rendu');
         cardBio.append(Object.assign(document.createElement('div'), {
-          className: 'rg-ecbu',
-          textContent: parts.length ? parts.join('\n') : 'ECBU détecté — consulte la page.',
+          textContent: conc.slice(0, 320),
+          style: 'padding:6px 8px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:6px;font-size:11.5px;font-weight:600;color:#0f172a;line-height:1.4',
         }));
       }
 
-      if (!b.pdfSeul) {
-        if (b.essentiels?.length) {
-          const boxTbl = document.createElement('div');
-          boxTbl.style.cssText = 'border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;background:#fff';
-          boxTbl.append(creerTableauMesures(b.essentiels, true));
-          cardBio.append(boxTbl);
+      // 3b. Marqueurs critiques OBLIGATOIRES (Troponine, D-Dimères, NT-proBNP/BNP) — TOUJOURS visibles, positifs ou négatifs !
+      if (b.marqueursUrgence?.length) {
+        for (const u of b.marqueursUrgence) {
+          const badgeU = document.createElement('div');
+          badgeU.style.cssText = u.anormal
+            ? 'padding:5px 8px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-left:4px solid #dc2626;border-radius:6px;font-size:11.5px;font-weight:800;display:flex;justify-content:space-between;gap:6px'
+            : 'padding:5px 8px;background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:700;display:flex;justify-content:space-between;gap:6px';
+          badgeU.append(
+            Object.assign(document.createElement('span'), { textContent: u.label }),
+            Object.assign(document.createElement('span'), { textContent: `${u.val}${u.norme ? ' (' + u.norme + ')' : ''}` }),
+          );
+          cardBio.append(badgeU);
         }
-        const keysEss = new Set((b.essentiels || []).map((e) => simple(e.label)));
-        const autresAnom = (b.anomaliesMajeures || []).filter((a) => !keysEss.has(simple(a.label)));
-        if (autresAnom.length) {
-          for (const a of autresAnom.slice(0, 5)) {
+      }
+
+      // 3c. Microbiologie / ECBU (Culture stérile / Absence de germe / Bactérie + résistances uniquement)
+      if (b.microbio) {
+        const boxM = document.createElement('div');
+        if (b.microbio.positif) {
+          const hasAtb = b.microbio.aAntibiogramme;
+          const resList = b.microbio.atbR || [];
+          const aucuneRes = hasAtb && resList.length === 0;
+          boxM.style.cssText = aucuneRes
+            ? 'padding:5px 8px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:700;line-height:1.35'
+            : 'padding:5px 8px;background:#fef2f2;color:#b91c1c;border-left:4px solid #dc2626;border-radius:6px;font-size:11.5px;font-weight:700;line-height:1.35';
+          boxM.textContent = hasAtb
+            ? `${b.microbio.germes.join(' · ')} — ${resList.length ? 'R : ' + resList.join(', ') : 'AUCUNE RÉSISTANCE'}`
+            : `GERME POSITIF : ${b.microbio.germes.join(' · ')}`;
+        } else {
+          boxM.style.cssText = 'padding:5px 8px;background:#f0fdf4;color:#15803d;border-left:4px solid #16a34a;border-radius:6px;font-size:11.5px;font-weight:800';
+          boxM.textContent = b.microbio.sterile ? 'CULTURE STÉRILE' : 'ABSENCE DE GERME';
+        }
+        cardBio.append(boxM);
+      }
+
+      if (!b.pdfSeul && !b.estImagerie) {
+        // 3d. TOUTES les anomalies majeures en premier (sauf marqueurs urgence déjà affichés ci-dessus)
+        const keysUrg = new Set((b.marqueursUrgence || []).map((u) => simple(u.label)));
+        const anomAff = (b.anomaliesMajeures || []).filter((a) => !keysUrg.has(simple(a.label)) && !keysUrg.has(simple(a.labelCourt || '')));
+        if (anomAff.length) {
+          for (const a of anomAff.slice(0, 8)) {
             cardBio.append(Object.assign(document.createElement('div'), {
               className: 'rg-anom',
               textContent: `${a.label} : ${a.val}${a.norme ? ' (' + a.norme + ')' : ''}`,
             }));
           }
-        } else if (!b.anomaliesMajeures?.length && !b.estEcbu) {
+        } else if (!b.anomaliesMajeures?.length && !b.microbio && !b.marqueursUrgence?.length) {
           cardBio.append(Object.assign(document.createElement('div'), { className: 'rg-ok', textContent: 'Aucune anomalie majeure détectée' }));
         }
+
+        // 3e. Tableau compact des essentiels majeurs
+        if (b.essentiels?.length) {
+          const boxTbl = document.createElement('div');
+          boxTbl.style.cssText = 'border:1px solid #e2e8f0;border-radius:6px;overflow:hidden;background:#fff;max-height:175px;overflow-y:auto';
+          boxTbl.append(creerTableauMesures(b.essentiels, true));
+          cardBio.append(boxTbl);
+        }
+
         if (b.anomaliesMajeures?.length) {
           cardBio.append(creerBtn('Insérer anomalies dans CAT', 'btn-sec', () => {
             insererTexteCATRegul('Bio : ' + b.anomaliesMajeures.slice(0, 5).map((a) => `${a.label} ${a.val}`).join(' ; '));
