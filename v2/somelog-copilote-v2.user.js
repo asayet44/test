@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.48
+// @version      2.49
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.48';
+  const VERSION_COPILOTE = '2.49';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -200,15 +200,29 @@
   /* =========================================================================
      NAVIGATION ONGLETS & LECTURE EN-TÊTE PATIENT (DDN seule)
      ========================================================================= */
+  function commentaireReellementVisible() {
+    const scope = document.getElementById('divMilieu') || document;
+    const champs = [...scope.querySelectorAll('textarea')].filter((t) => (t.placeholder || '').startsWith('Commentaire') && !estCopilote(t));
+    return champs.find((t) => estVisibleEl(t)) || null;
+  }
+
+  function estSurOngletCAT() {
+    const cb = tuile('CB');
+    if (cb && estVisibleEl(cb)) return true;
+    for (const mot of ['Pharmacie', 'Courrier', 'Revoir', 'Hospitalisation']) {
+      if (parTexte(mot).some((el) => estVisibleEl(el))) return true;
+    }
+    return false;
+  }
+
   function commentaireVisible() {
     const champs = [...document.querySelectorAll('textarea')].filter((t) => (t.placeholder || '').startsWith('Commentaire') && !estCopilote(t));
     return champs.find((t) => t.offsetWidth > 0 || t.offsetHeight > 0) || champs[0] || null;
   }
 
   function ongletActuel() {
-    // Heuristique fiable : en CAT, les tuiles de paiement ou Pharmacie sont visibles ; en EXAM, la recherche CIM10 ou les constantes
-    const cb = tuile('CB');
-    if (cb && (cb.offsetWidth > 0 || cb.offsetHeight > 0)) return 'CAT';
+    // Heuristique fiable : en CAT (Consult ou Régul), CB / Pharmacie / Courrier / Hospitalisation sont visibles ; en EXAM, CIM10 ou constantes
+    if (estSurOngletCAT()) return 'CAT';
     const refCim = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => /CIM ?10/i.test(o.text)));
     if (refCim && (refCim.offsetWidth > 0 || refCim.offsetHeight > 0)) return 'EXAM';
     return etat.dernierOnglet || 'EXAM';
@@ -2818,35 +2832,42 @@
 
   async function allerSurCATRegul() {
     if (serveurOccupe()) await attendreServeurLibre(false);
-    if (ongletActuel() === 'CAT' && commentaireVisible()) return commentaireVisible();
-    if (!commentaireVisible()) {
-      await cliquerIconeFiche(4, true);
-      await attendre(() => !serveurOccupe() && (commentaireVisible() || parTexte('CAT')[0]), 2500, 60);
+
+    // 1. S'assure d'abord qu'on est bien sur l'onglet Stylo (td.btnMenuCat) — ne se fie JAMAIS à commentaireVisible() qui peut renvoyer un champ caché !
+    const barre = barre5IconesRegul();
+    const btnStylo = barre && barre[4] ? cliquable(barre[4]) : null;
+    const styloActif = btnStylo ? btnStylo.classList?.contains('btnMenuSelected') : Boolean(commentaireReellementVisible());
+    if (!styloActif && btnStylo) {
+      btnStylo.click();
+      await attendre(() => !serveurOccupe() && (commentaireReellementVisible() || parTexte('CAT').some(estVisibleEl)), 2500, 50);
     }
-    if (ongletActuel() !== 'CAT') {
-      const ongCat = parTexte('CAT')[0];
-      if (ongCat && estVisibleEl(ongCat)) {
+
+    // 2. Une fois dans Stylo, bascule sur le sous-onglet CAT si ce n'est pas déjà affiché
+    if (!estSurOngletCAT()) {
+      const ongCat = parTexte('CAT').find((el) => estVisibleEl(el));
+      if (ongCat) {
         cliquable(ongCat).click();
-        await attendre(() => !serveurOccupe() && ongletActuel() === 'CAT' && commentaireVisible(), 2200, 60);
+        etat.dernierOnglet = 'CAT';
+        await attendre(() => !serveurOccupe() && estSurOngletCAT() && commentaireReellementVisible(), 1800, 50);
       }
     }
-    return commentaireVisible();
+    return commentaireReellementVisible();
   }
 
   async function insererTexteCATRegul(texte) {
     const champ = await allerSurCATRegul();
-    if (!champ) { regulEtat.statut = 'Champ CAT introuvable'; return majUI(true); }
+    if (!champ) { regulEtat.statut = 'Champ CAT introuvable'; majUI(true); return false; }
     const actuel = propre(champ.value);
     const nouveau = !actuel ? texte : (actuel.includes(texte.slice(0, 24)) ? actuel : `${actuel}\n${texte}`);
     setValue(champ, nouveau.slice(0, 1000));
-    if (lireCfg().hospitNon) await cocherHospitNon();
+    if (lireCfg().hospitNon && !hospitEstCochee()) await cocherHospitNon();
     regulEtat.statut = 'CAT remplie';
     majUI(true);
     return true;
   }
 
-  async function validerFicheRegulation() {
-    const champ = await allerSurCATRegul();
+  async function validerFicheRegulation(dejaSurCat = false) {
+    const champ = dejaSurCat ? commentaireReellementVisible() : await allerSurCATRegul();
     if (!champ || !propre(champ.value)) {
       if (!window.confirm('Le champ CAT est vide. Valider quand même cette fiche ?')) return;
     }
@@ -3631,9 +3652,9 @@
     const rowVal = document.createElement('div');
     rowVal.className = 'ligne-btn';
     const bNormVal = creerBtn('Bio normale → ✔', 'btn-sec', async () => {
-      await insererTexteCATRegul('Bio normale');
-      await pause(150);
-      await validerFicheRegulation();
+      const ok = await insererTexteCATRegul('Bio normale');
+      if (!ok) return;
+      await validerFicheRegulation(true);
     });
     bNormVal.style.textAlign = 'center';
     rowVal.append(bNormVal, creerBtn('Valider la fiche', 'btn-ok', validerFicheRegulation));
