@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.38
+// @version      2.39
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
-  const VERSION_COPILOTE = '2.38';
+  const VERSION_COPILOTE = '2.39';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -2778,14 +2778,13 @@
       return majUI(true);
     }
 
-    // 2. Remplit le commentaire #txtCR_<dossierId> (ECBU / À rappeler / En attente)
-    setValue(champ, motifFinal);
-    await pause(150);
+    // 2. On laisse la case Commentaire (#txtCR_<dossierId>) vide (pas besoin de remplir)
+    await pause(120);
 
     // 3. Attend et clique STRICTEMENT la coche verte iConeAttCompteRendu (JAMAIS le drapeau à damier iconeAttEntV !)
     const btnVert = await attendre(() => trouverBtnValiderAttente(dossierId), 2500, 100);
     if (!btnVert) {
-      regulEtat.statut = `Motif « ${motifFinal} » saisi — clique la coche verte à droite du téléphone`;
+      regulEtat.statut = `LISTE ouverte — clique la coche verte à droite du téléphone`;
       return majUI(true);
     }
     btnVert.click();
