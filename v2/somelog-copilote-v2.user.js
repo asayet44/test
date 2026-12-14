@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [V2] Somelog Copilote (Consult + Régulation + Stellair)
 // @namespace    copilote-somelog-v2
-// @version      2.36
+// @version      2.37
 // @description  Un seul outil Somelog avec bascule Consult / Régulation dans le bandeau : checklist, dictée, télécommande Stellair + SumUp, mise en forme lisible des bilans APICRYPT (essentiels + hors-normes en gras rouge), filtres ECBU sur la file R, CAT express et remise en attente. Ne touche pas aux constantes.
 // @match        https://somenor.net/*
 // @grant        GM_xmlhttpRequest
@@ -17,6 +17,7 @@
   /* =========================================================================
      RÉGLAGES & ÉQUIVALENCES DE CODES STELLAIR -> SOMELOG
      ========================================================================= */
+  const VERSION_COPILOTE = '2.37';
   const CLE_CFG = 'copilote-v2-pas-cfg';
   const CLE_PONT_LS = 'copilote-v2-fse';
   const CLE_ETAT_LS = 'copilote-v2-etat';
@@ -1907,7 +1908,8 @@
 
   function trouverConteneurTexteBilan() {
     if (estEcranPrescriptionBio()) return null;
-    // 1. Sélecteur EXACT Somelog (onglet Trombone / Pièces jointes) : <span id="M..." class="cssAPITexte1">
+    // Sélecteur EXACT Somelog (onglet Trombone / Pièces jointes uniquement) : <span id="M..." class="cssAPITexte1">
+    // Aucun scan générique du reste de la page (évite tout faux positif sur Observ ou CAT → Bio).
     const spansApi = [...document.querySelectorAll('span.cssAPITexte1')].filter((el) => {
       if (estCopilote(el)) return false;
       const t = (el.textContent || '').trim();
@@ -1918,30 +1920,8 @@
       }
       return estVisibleEl(el);
     });
-    if (spansApi.length) {
-      // Préfère un span actuellement visible (non encore masqué) s'il y en a un nouveau ouvert
-      return spansApi.find((s) => estVisibleEl(s)) || spansApi[0];
-    }
-    // 2. Repli générique si Somelog change la classe cssAPITexte1
-    const bodyTxt = document.body?.textContent || '';
-    if (!RE_VRAI_BILAN_LABO.test(bodyTxt)) return null;
-    const candidats = [];
-    for (const el of document.querySelectorAll('pre, td, div, p')) {
-      if (estCopilote(el)) continue;
-      if (el.dataset.cpBilanRaw === '1') {
-        if (RE_CATALOGUE_PRESC_BIO.test(el.textContent || '')) continue;
-        candidats.push(el);
-        continue;
-      }
-      const t = el.textContent || '';
-      if (t.length < 180 || !RE_VRAI_BILAN_LABO.test(t) || !RE_SIGNATURE_BILAN.test(t)) continue;
-      if (RE_CATALOGUE_PRESC_BIO.test(t)) continue;
-      if (el.querySelector('textarea, select')) continue;
-      if (!estVisibleEl(el)) continue;
-      candidats.push(el);
-    }
-    const feuilles = candidats.filter((el) => !candidats.some((autre) => autre !== el && el.contains(autre)));
-    return feuilles[0] || null;
+    if (!spansApi.length) return null;
+    return spansApi.find((s) => estVisibleEl(s)) || spansApi[0];
   }
 
   function bandeauPrecedentApi(conteneur) {
@@ -4787,7 +4767,7 @@
     titreModeEl.textContent = regulEtat.mode ? 'Régulation' : 'Copilote';
     const verSpan = document.createElement('span');
     verSpan.className = 'tete-ver';
-    verSpan.textContent = 'v2.32';
+    verSpan.textContent = `v${VERSION_COPILOTE}`;
     titre.append(titreModeEl, verSpan);
 
     const actions = document.createElement('span');
@@ -4847,7 +4827,7 @@
     const bulleMob = document.createElement('button');
     bulleMob.type = 'button';
     bulleMob.className = 'bulle-mob';
-    bulleMob.title = 'Copilote V2.32';
+    bulleMob.title = `Copilote V${VERSION_COPILOTE}`;
     bulleMob.textContent = regulEtat.mode ? 'R' : 'FSE';
     bulleMobEl = bulleMob;
     badgeMob = document.createElement('span');
